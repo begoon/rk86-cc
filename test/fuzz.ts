@@ -158,6 +158,14 @@ function generate(seed: number, wide: boolean): { rk: string; host: string } {
             const t = arith(a, b);
             return { rk: `(${c.rk} ? ${a.rk} : ${b.rk})`, host: `(${c.host} ? (${C[t]})${a.host} : (${C[t]})${b.host})`, t };
         }
+        if (k === 21 && rnd(3) === 0) {
+            // an element of an array compound literal
+            const t = pick(types);
+            const n = 2 + rnd(3);
+            const items = Array.from({ length: n }, () => expr(d - 1));
+            const i = expr(d - 1);
+            return load(`(${t}[]){ ${items.map((x) => x.rk).join(", ")} }[(${i.rk}) & 1]`, t, `(${H[t]}[]){ ${items.map((x) => `(${H[t]})${x.host}`).join(", ")} }[(${i.host}) & 1]`);
+        }
         if (k === 20 || k === 21) {
             const t = pick(types);
             const e = expr(d - 1);
@@ -194,6 +202,14 @@ function generate(seed: number, wide: boolean): { rk: string; host: string } {
     const structValue = (d: number, pureOnly: boolean): { rk: string; host: string } => {
         const callees = sfuncs.filter((f) => f.ret === "struct" && (f.pure || !pureOnly));
         if (d > 0 && callees.length && rnd(3) === 0) return structCall(pick(callees), d);
+        if (rnd(5) === 0) {
+            // a compound literal: all fields, the first few, or some by name
+            const form = rnd(3);
+            const chosen = form === 0 ? fields : form === 1 ? fields.slice(0, 1 + rnd(fields.length)) : fields.filter(() => rnd(2));
+            const parts = chosen.map((m) => ({ m, e: expr(Math.max(0, d - 1)) }));
+            const list = (host: boolean) => parts.map(({ m, e }) => `${form === 2 ? `.${m} = ` : ""}${host ? `(${H[fieldType[m]]})${e.host}` : e.rk}`).join(", ");
+            return { rk: `(struct S){ ${list(false)} }`, host: `(struct S){ ${list(true)} }` };
+        }
         const v = structAt(false);
         return { rk: v, host: v };
     };

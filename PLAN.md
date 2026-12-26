@@ -6,8 +6,8 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 - `src/struct.ts`; the calling convention is in `DESIGN.md`.
 - Left for later: a local that is only returned could live in the caller's result instead of being copied there.
 
-## 2. Small language gaps
-- `_Static_assert`, then compound literals `(struct P){1, 2}`, which are most useful once structs can be passed.
+## 2. Small language gaps (done)
+- `_Static_assert` (also `static_assert`) and compound literals.
 - Bit-fields: only if a real program needs them.
 
 ## 3. Library

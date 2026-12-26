@@ -62,6 +62,7 @@ In the source tree, `just run examples/snake.c` compiles and runs an example.
 - `char` (unsigned), `signed char`, 16-bit `int` and `unsigned`, 32-bit `long`
   and `unsigned long`, `_Bool`, pointers, arrays, `struct`, `union`, `enum`, `typedef`, function pointers.
 - Structs and unions passed to and returned from functions by value.
+- Compound literals, `(struct P){ 1, 2 }`, and `_Static_assert`.
 - All C statements, all initializers, prototypes and K&R definitions, and a
   full preprocessor.
 - Functions with variable arguments (`stdarg.h`), `sprintf`, `snprintf`,

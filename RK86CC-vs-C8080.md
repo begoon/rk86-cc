@@ -3,8 +3,8 @@
 A comparison with [C8080](https://github.com/alemorf/c8080) by Aleksey
 Morozov, a C compiler for the 8080 written in C++. Measured on 26 December
 2026 against its commit `c1c443f` (19 July 2026), built from source, and
-rk86-cc 0.1.0; the two struct rows of the language table come from rk86-cc
-with structs by value, after 0.1.0.
+rk86-cc 0.1.0; the rows of the language table for structs by value, compound
+literals and `_Static_assert` come from later rk86-cc.
 ([c8080-js](https://github.com/begoon/c8080-js), the TypeScript port of
 C8080, was not measured.)
 
@@ -145,7 +145,8 @@ Checked by compiling and running small programs (`bench/features.ts`).
 | `sizeof x` without parentheses | **yes** | no | no |
 | struct returned by value | **yes** | no | no |
 | `long long`, `float` | no | declared, arithmetic fails | same |
-| bit-fields, compound literals, `_Static_assert` | no | no | no |
+| compound literals, `_Static_assert` | **yes** | no | no |
+| bit-fields | no | no | no |
 
 Both handle 32-bit `long` with `%ld`, variadic functions, `sprintf`, struct
 assignment, unions, 2-D arrays, static locals, `goto`,

@@ -167,6 +167,19 @@ int CAT(va, lue) = 3; int SELF = 4;
     });
 });
 
+describe("compound literals and static assertions", () => {
+    const P = "struct P { int x, y; }; int get(struct P *p) { return p->y; } int sum(struct P p) { return p.x + p.y; }";
+    test("as arguments and values", () => expect(main('struct P a; a = (struct P){ 3, 4 }; printf("%d %d %d %d", sum((struct P){ 1, 2 }), get(&(struct P){ .y = 5 }), a.y, (struct P){ 9, 10 }.y);', P)).toBe("3 5 4 10"));
+    test("arrays, scalars and strings", () => expect(main('char *s = (char[]){ "hey" }; printf("%d %d %s", (int[]){ 4, 5, 6 }[1], (int){ 42 }, s);')).toBe("5 42 hey"));
+    test("made again on every pass", () => expect(main('int i, t = 0; for (i = 0; i < 3; i++) { int *p = (int[]){ i, i * 2 }; p[1] += 1; t += p[0] + p[1]; } printf("%d", t);')).toBe("12"));
+    test("an lvalue", () => expect(main('struct P *p = &(struct P){ 7 }; p->y++; (struct P){ 1, 1 }.x = 5; printf("%d %d", p->x, p->y);', P)).toBe("7 1"));
+    test("static outside functions", () => expect(main('printf("%d %d", gp->y, ga[2]);', "struct P { int x, y; }; struct P *gp = &(struct P){ 7, 8 }; int *ga = (int[]){ 10, 20, 30 };")).toBe("8 30"));
+    test("_Static_assert at file scope, in a struct and in a block", () =>
+        expect(main('_Static_assert(sizeof(long) == 4, "long"); printf("ok");', '_Static_assert(sizeof(int) == 2, "int"); _Static_assert(1); struct T { char a; static_assert(sizeof(char) == 1); };')).toBe("ok"));
+    test("a partial initializer zeroes the rest", () =>
+        expect(main("dirty(); use(1, 2);", 'void dirty(void) { char junk[8]; int i; for (i = 0; i < 8; i++) junk[i] = 0x55; } void use(char x, char y) { struct { int a; char b; char c; } s = { x, y }; char t[2] = { y }; printf("%d %d %d %d", s.a, s.b, s.c, t[1]); }')).toBe("1 2 0 0"));
+});
+
 describe("errors", () => {
     test.each([
         ["void main() { x = 1; }", "1: error: x is not declared"], ["void main() { foo(); }", "foo is not declared"], ["float f; void main() {}", "floating point is not supported"],
@@ -175,7 +188,8 @@ describe("errors", () => {
         ["int x;", "main() is not defined"], ["void main() { break; }", "break outside a loop"], ["void main() { return 1; }", "returns no value"],
         ["void main() { char c = \"\u4e2d\"[0]; }", "not in the RK86 character set"], ["struct S { int a; } s; void main() { s.b = 1; }", "no field b"],
         ["void main() { int a[2]; a = 0; }", "cannot be assigned to"], ["void main() { goto x; }", "label x is not defined"], ["void main() { int a; int a; }", "already declared"],
-        ["int v; void main() { v = 1 / 0; }", "division by zero"],
+        ["int v; void main() { v = 1 / 0; }", "division by zero"], ['_Static_assert(sizeof(int) == 4, "int is 4");', "static assertion failed: int is 4"],
+        ["_Static_assert(0);", "static assertion failed"], ["int x; _Static_assert(x);", "a constant is needed"], ["struct T; void main() { (struct T){ 1 }; }", "cannot be a compound literal"],
     ])("%s", (src, message) => {
         let text = "";
         try {

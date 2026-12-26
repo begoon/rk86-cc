@@ -78,6 +78,7 @@ export class Parser {
     private clock = 0;
     private gotos: { name: string; at: Tok }[] = [];
     private userLabels = new Set<string>();
+    private literals = new Set<Sym>(); // the objects of compound literals in functions
     warnings: string[] = [];
     // __long_format in <stdio.h> is 1 when some format may print a long.
     private longFormat = { s: { name: "__long_format", asm: "__long_format", kind: "var", t: U8 } as Sym, used: false };
@@ -147,6 +148,25 @@ export class Parser {
     }
 
     // ------------------------------------------------------------ declarations
+
+    private isStaticAssert() {
+        return this.is("_Static_assert") || this.is("static_assert");
+    }
+    // _Static_assert(constant, "message"); the message may be left out.
+    private staticAssert() {
+        const at = this.tok;
+        this.p++;
+        this.expect("(");
+        const v = this.constant();
+        let message = "";
+        if (this.accept(",")) {
+            if (this.tok.k !== "str") this.fail("expected a string");
+            message = String.fromCharCode(...this.stringBytes());
+        }
+        this.expect(")");
+        this.expect(";");
+        if (!v) this.fail(message ? `static assertion failed: ${message}` : "static assertion failed", at);
+    }
 
     private startsType(d = 0): boolean {
         const t = this.toks[this.p + d];
@@ -219,6 +239,10 @@ export class Parser {
             let off = 0;
             let size = 0;
             while (!this.accept("}")) {
+                if (this.isStaticAssert()) {
+                    this.staticAssert();
+                    continue;
+                }
                 const spec = this.specifiers();
                 do {
                     const add = (n: string, t: CType) => {
@@ -407,6 +431,7 @@ export class Parser {
     private external() {
         if (this.accept(";")) return;
         if (this.tok.k === "asm") this.fail("asm outside a function: put it in a __naked function");
+        if (this.isStaticAssert()) return this.staticAssert();
         const implicit = this.tok.k === "id" && !this.startsType();
         const spec = this.specifiers(implicit);
         if (this.accept(";")) return;
@@ -596,8 +621,11 @@ export class Parser {
             if (braced) this.expect("}");
             return max;
         };
+        const depth = this.depthOfInit; // a compound literal may start one inside another
         this.depthOfInit = 0;
-        return item(t, 0);
+        const n = item(t, 0);
+        this.depthOfInit = depth;
+        return n;
     }
     private depthOfInit = 0;
 
@@ -644,44 +672,56 @@ export class Parser {
                 if (s.t.k === "arr" && s.t.n < 0) this.fail(`the size of ${d.name} is not known`, d.at);
                 continue;
             }
-            if (isScalar(s.t)) {
-                const braced = this.accept("{");
-                const at = this.tok;
-                const e = this.value(this.assignment());
-                if (braced) this.expect("}");
-                this.checkAssign(s.t, e, at);
-                out.push({ k: "expr", e: { k: "assign", t: s.t, l: this.lvalueOf(s), r: conv(e, s.t) } });
-                continue;
-            }
-            if (s.t.k === "struct" && !this.is("{")) {
-                const at = this.tok;
-                out.push({ k: "expr", e: this.assignTo(this.lvalueOf(s), this.assignment(), at) });
-                continue;
-            }
-            // An aggregate: copy a constant image, then fill in the rest.
-            const image: DataItem[] = [];
-            const rest: Stmt[] = [];
-            const n = this.initializer(s.t, (off, t, e, at) => {
-                const x = conv(e, t);
-                if (x.k === "num" || (x.k === "addr" && !x.s.local)) image.push(...this.dataItem(off, t, x, at));
-                else rest.push({ k: "expr", e: { k: "assign", t, l: { k: "sym", s, off, t }, r: x } });
-            });
-            if (s.t.k === "arr" && s.t.n < 0) s.t = { ...s.t, n };
-            const size = sizeOf(s.t);
-            if (image.length === 0 && rest.length * 2 >= size) {
-                // everything is assigned below
-            } else if (size <= 2) for (let off = 0; off < size; off++) {
-                const b = image.find((i) => i.off === off && i.size === 1);
-                if (b) out.push({ k: "expr", e: { k: "assign", t: U8, l: { k: "sym", s, off, t: U8 }, r: num(b.n, U8) } });
-                else image.filter((i) => i.off === off).forEach((i) => out.push({ k: "expr", e: { k: "assign", t: UINT, l: { k: "sym", s, off, t: UINT }, r: i.sym ? { k: "addr", s: i.sym, off: i.n, t: UINT } : num(i.n, UINT) } }));
-            } else {
-                const from: Sym = { name: "", asm: this.asmName(s.asm + "_init"), kind: "var", t: s.t, defined: true, init: image };
-                this.globals.push(from);
-                out.push({ k: "expr", e: { k: "copy", t: VOID, l: { k: "addr", s, off: 0, t: UINT }, r: { k: "addr", s: from, off: 0, t: UINT }, n: size } });
-            }
-            out.push(...rest);
+            out.push(...this.initialize(s).map((e): Stmt => ({ k: "expr", e })));
         } while (this.accept(","));
         this.expect(";");
+    }
+
+    // The code that gives the local s the value of the initializer that follows.
+    private initialize(s: Sym): Expr[] {
+        if (isScalar(s.t)) {
+            const braced = this.accept("{");
+            const at = this.tok;
+            const e = this.value(this.assignment());
+            if (braced) {
+                this.accept(",");
+                this.expect("}");
+            }
+            this.checkAssign(s.t, e, at);
+            return [{ k: "assign", t: s.t, l: this.lvalueOf(s), r: conv(e, s.t) }];
+        }
+        if (s.t.k === "struct" && !this.is("{")) {
+            const at = this.tok;
+            return [this.assignTo(this.lvalueOf(s), this.assignment(), at)];
+        }
+        // An aggregate: copy a constant image, then fill in the rest.
+        const out: Expr[] = [];
+        const image: DataItem[] = [];
+        const rest: Expr[] = [];
+        const filled = new Set<number>();
+        const n = this.initializer(s.t, (off, t, e, at) => {
+            const x = conv(e, t);
+            if (x.k === "num" || (x.k === "addr" && !x.s.local)) image.push(...this.dataItem(off, t, x, at));
+            else {
+                rest.push({ k: "assign", t, l: { k: "sym", s, off, t }, r: x });
+                for (let k = 0; k < sizeOf(t); k++) filled.add(off + k);
+            }
+        });
+        if (s.t.k === "arr" && s.t.n < 0) s.t = { ...s.t, n };
+        const size = sizeOf(s.t);
+        if (image.length === 0 && filled.size >= size) {
+            // everything is assigned below
+        } else if (size <= 2) for (let off = 0; off < size; off++) {
+            const b = image.find((i) => i.off === off && i.size === 1);
+            if (b) out.push({ k: "assign", t: U8, l: { k: "sym", s, off, t: U8 }, r: num(b.n, U8) });
+            else if (!image.some((i) => i.off === off) && !filled.has(off) && !image.some((i) => i.off === off - 1 && i.size === 2)) out.push({ k: "assign", t: U8, l: { k: "sym", s, off, t: U8 }, r: num(0, U8) });
+            else image.filter((i) => i.off === off).forEach((i) => out.push({ k: "assign", t: UINT, l: { k: "sym", s, off, t: UINT }, r: i.sym ? { k: "addr", s: i.sym, off: i.n, t: UINT } : num(i.n, UINT) }));
+        } else {
+            const from: Sym = { name: "", asm: this.asmName(s.asm + "_init"), kind: "var", t: s.t, defined: true, init: image };
+            this.globals.push(from);
+            out.push({ k: "copy", t: VOID, l: { k: "addr", s, off: 0, t: UINT }, r: { k: "addr", s: from, off: 0, t: UINT }, n: size });
+        }
+        return [...out, ...rest];
     }
 
     // ------------------------------------------------------------ statements
@@ -697,7 +737,8 @@ export class Parser {
         return { k: "block", list };
     }
     private item(list: Stmt[]) {
-        if (this.startsType() && !this.is(":", 1)) this.localDecl(list);
+        if (this.isStaticAssert()) this.staticAssert();
+        else if (this.startsType() && !this.is(":", 1)) this.localDecl(list);
         else list.push(this.statement());
     }
     private newLabel(): string {
@@ -939,8 +980,14 @@ export class Parser {
         const t = long ? ([l, r].some((x) => isLong(x.t) && !isSigned(x.t)) ? ULONG : LONG) : isSigned(l.t) && isSigned(r.t) ? INT : UINT;
         return [conv(l, t), conv(r, t), t];
     }
-    private isLvalue(e: Expr) {
-        return e.k === "sym" || e.k === "deref" || e.k === "reg";
+    private isLvalue(e: Expr): boolean {
+        return e.k === "sym" || e.k === "deref" || e.k === "reg" || (e.k === "comma" && e.r.k === "sym" && this.literals.has(e.r.s));
+    }
+    // f applied to the object of a compound literal, after its initialization.
+    private through(l: Expr, f: (l: Expr) => Expr): Expr {
+        if (l.k !== "comma") return f(l);
+        const r = this.through(l.r, f);
+        return { ...l, r, t: r.t };
     }
     private checkAssign(t: CType, e: Expr, at: Tok) {
         const from = this.value(e).t;
@@ -953,6 +1000,7 @@ export class Parser {
         if (t.k === "ptr" && from.k === "ptr" && t.to.k !== "void" && from.to.k !== "void" && t.to.k !== "func" && typeName(t.to).replace("signed ", "") !== typeName(from.to).replace("signed ", "")) this.warn(`${typeName(from)} used as ${typeName(t)} without a cast`, at);
     }
     private assignTo(l: Expr, r: Expr, at: Tok): Expr {
+        if (l.k === "comma" && this.isLvalue(l)) return this.through(l, (x) => this.assignTo(x, r, at));
         if (!this.isLvalue(l) || l.t.k === "arr" || l.t.k === "func") this.fail("this cannot be assigned to", at);
         if (l.t.konst && l.k !== "reg") this.fail("assignment to a const object", at);
         r = this.value(r);
@@ -975,6 +1023,10 @@ export class Parser {
         const r = this.assignment();
         if (at.s === "=") return this.assignTo(l, r, at);
         const op = at.s.slice(0, -1) as BinOp;
+        if (l.k === "comma" && this.isLvalue(l)) return this.through(l, (x) => this.compoundAssign(op, x, r, at));
+        return this.compoundAssign(op, l, r, at);
+    }
+    private compoundAssign(op: BinOp, l: Expr, r: Expr, at: Tok): Expr {
         if (!this.isLvalue(l) || !isScalar(l.t)) this.fail("this cannot be assigned to", at);
         if (l.t.konst && l.k !== "reg") this.fail("assignment to a const object", at);
         if (l.k === "reg") return this.assignTo(l, this.binaryOp(op, l, r, at), at);
@@ -1064,6 +1116,7 @@ export class Parser {
     }
 
     private address(e: Expr, at: Tok): Expr {
+        if (e.k === "comma" && this.isLvalue(e)) return this.through(e, (x) => this.address(x, at));
         if (e.k === "deref") return { ...e.p, t: ptr(e.t) };
         if (e.k === "sym") return { k: "addr", s: e.s, off: e.off, t: ptr(e.t) };
         if (e.k === "addr" && e.s.kind === "func") return e;
@@ -1104,6 +1157,7 @@ export class Parser {
                         this.p++;
                         const t = this.typeNameHere();
                         this.expect(")");
+                        if (this.is("{")) return this.postfix(this.compoundLiteral(t, at));
                         const e = this.value(this.unary());
                         if (t.k === "void") return { k: "cast", t, e };
                         if (!isScalar(t) || !isScalar(e.t)) this.fail(`${typeName(e.t)} cannot be converted to ${typeName(t)}`, at);
@@ -1126,6 +1180,7 @@ export class Parser {
     }
 
     private increment(l: Expr, sign: number, post: boolean, at: Tok): Expr {
+        if (l.k === "comma" && this.isLvalue(l)) return this.through(l, (x) => this.increment(x, sign, post, at));
         if (!this.isLvalue(l) || !isScalar(l.t)) this.fail("this cannot be incremented", at);
         if (l.t.konst && l.k !== "reg") this.fail("assignment to a const object", at);
         const d = sign * (l.t.k === "ptr" ? sizeOf(l.t.to) : 1);
@@ -1136,8 +1191,27 @@ export class Parser {
         return { k: "inc", l, d, post, t: l.t };
     }
 
-    private postfix(): Expr {
-        let e = this.primary();
+    // (type){ initializers }: an unnamed object, static outside functions.
+    private compoundLiteral(t: CType, at: Tok): Expr {
+        if (t.k === "void" || t.k === "func" || (t.k === "struct" && !t.tag.fields)) this.fail(`${typeName(t)} cannot be a compound literal`, at);
+        const fn = this.fn;
+        if (!fn) {
+            const s: Sym = { name: "", asm: this.asmName("literal"), kind: "var", t, defined: true };
+            const init: DataItem[] = [];
+            const n = this.initializer(t, (off, ft, e, at) => init.push(...this.dataItem(off, ft, e, at)));
+            if (t.k === "arr" && t.n < 0) s.t = { ...t, n };
+            s.init = init;
+            this.globals.push(s);
+            return this.lvalueOf(s);
+        }
+        const s: Sym = { name: "", asm: this.asmName(`_${fn.sym.name}__literal`), kind: "var", t, local: true, scope: [0, Infinity] };
+        fn.locals.push(s);
+        this.literals.add(s);
+        const code = this.initialize(s);
+        return { k: "comma", l: code.reduceRight((r, l) => ({ k: "comma", l, r, t: r.t })), r: this.lvalueOf(s), t: s.t };
+    }
+
+    private postfix(e = this.primary()): Expr {
         for (;;) {
             const at = this.tok;
             if (this.accept("[")) {
@@ -1156,8 +1230,8 @@ export class Parser {
                 const field = (e: Expr): Expr => {
                     if (e.k === "sym") return { ...e, off: e.off + f.off, t };
                     if (e.k === "deref") return { k: "deref", p: binary("+", e.p, num(f.off), e.p.t), t };
-                    // only a temporary made below: (t = f(), t).x
-                    if (e.k === "comma" && e.l.k === "assign" && e.r.k === "sym" && !e.r.s.name) return { ...e, r: field(e.r), t };
+                    // a temporary made below, (t = f(), t).x, or a compound literal
+                    if (e.k === "comma" && e.r.k === "sym" && !e.r.s.name && e.r.s.local) return { ...e, r: field(e.r), t };
                     return field(this.temporary(e, at));
                 };
                 e = field(e);
