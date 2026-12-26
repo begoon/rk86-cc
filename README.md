@@ -1,5 +1,7 @@
 # rk86-cc
 
+[![CI](https://github.com/begoon/rk86-cc/actions/workflows/ci.yml/badge.svg)](https://github.com/begoon/rk86-cc/actions/workflows/ci.yml)
+
 An optimizing C compiler for the Radio-86RK (Intel 8080 / KR580VM80A),
 written in TypeScript. It compiles one C file, with everything it
 includes, into a `.rk` file the computer can load.

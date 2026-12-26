@@ -1,0 +1,41 @@
+# Type check, unit tests and a short fuzz run on every push and pull request.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      - name: Type check
+        run: bunx tsc --noEmit --noUnusedLocals --noUnusedParameters
+
+      # The Lantern test also builds the game with the runner's cc.
+      - name: Unit tests
+        run: bun test
+
+      # Fresh seeds on every run, far from the ones used by hand: a failure
+      # prints its seed, and `just fuzz 1 <seed>` reproduces it.
+      - name: Fuzz against the host C compiler
+        run: |
+          seed=$((10000000 + GITHUB_RUN_NUMBER * 1000))
+          echo "seeds $seed to $((seed + 399))"
+          bun test/fuzz.ts 400 "$seed"

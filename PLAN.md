@@ -25,7 +25,7 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
   - `memset`, `memcpy`, `memmove` and struct copies took 46 to 58 T-states a byte, now 27 to 39;
   - `x < w - 1` on bytes called the signed comparison; it now compares `x + 1 < w` without the sign.
   - Left: a 2-byte struct such as a position goes through memory to and from every call; it could travel in HL.
-- GitHub Actions: type check, unit tests and a short fuzz run on every push.
+- GitHub Actions: type check, unit tests and a short fuzz run on every push (done: `.github/workflows/ci.yml`, 400 fresh seeds a run from 10000000 + 1000 × the run number).
 - Publish npm releases from GitHub Actions on a tag, as the `rk86` package does (0.1.0 was published by hand).
 - Add a compiled example to the rk86.ru catalog.
 
