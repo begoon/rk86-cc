@@ -32,3 +32,13 @@ compare c8080="":
     C8080={{c8080}} bun bench/conformance.ts 1
     C8080={{c8080}} bun bench/conformance.ts 2
     C8080={{c8080}} bun bench/conformance.ts 2 240 7 long
+
+# the next patch version in package.json; commit it as "release: X.Y.Z"
+bump:
+    npm version patch --no-git-tag-version
+
+# push the tag vX.Y.Z from a clean master: publish.yml then publishes to npm (RELEASING.md)
+tag:
+    git diff --quiet HEAD && git fetch -q origin && test "$(git rev-parse HEAD)" = "$(git rev-parse origin/master)"
+    git tag "v$(node -p 'require("./package.json").version')"
+    git push origin "v$(node -p 'require("./package.json").version')"
