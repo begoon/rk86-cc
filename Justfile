@@ -31,3 +31,4 @@ compare c8080="":
     C8080={{c8080}} bun bench/features.ts
     C8080={{c8080}} bun bench/conformance.ts 1
     C8080={{c8080}} bun bench/conformance.ts 2
+    C8080={{c8080}} bun bench/conformance.ts 2 240 7 long

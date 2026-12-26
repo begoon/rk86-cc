@@ -7,6 +7,9 @@ import { c8080, ours, pool, theirs, type Built } from "./tools.ts";
 const probes: [string, string, string, string][] = [
     ["printf int","",'printf("%d", x);',"300"],
     ["long 32-bit","unsigned long l = 100000;",'l = l * 3; printf("%u %u", (unsigned)(l >> 16), (unsigned)l);',"4 37856"],
+    ["signed long","long a = -100000;",'printf("%d %d %d", (int)(a / 1000), (int)(a % 1000), a < 5);',"-100 0 1"],
+    ["function returning long","long f(long a, int b) { return a * b; }",'printf("%d", f(70000, 3) == 210000);',"1"],
+    ["printf %ld","long a = -100000;",'printf("%ld %lu", a, 4000000000UL);',"-100000 4000000000"],
     ["long long","unsigned long long l = 100000;",'l = l * 100000; printf("%u", (unsigned)(l >> 32));',"2"],
     ["float","float f = 1.5;",'f = f * 2; printf("%d", (int)f);',"3"],
     ["bit-fields","struct { unsigned a:3; unsigned b:5; } s;",'s.a = 5; s.b = 9; printf("%d %d", s.a, s.b);',"5 9"],

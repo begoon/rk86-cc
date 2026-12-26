@@ -13,7 +13,8 @@ export interface Tok {
     k: "id" | "num" | "str" | "chr" | "op" | "asm" | "eof";
     s: string; // spelling
     v?: number; // num, chr
-    uns?: boolean; // num with a u suffix or too big for int
+    uns?: boolean; // num with an unsigned type
+    long?: boolean; // num with a 32-bit type
     data?: number[]; // str
     file: string;
     line: number;
@@ -157,9 +158,15 @@ export function tokenize(src: string, file: string, opts: LexOptions = {}): Tok[
             if (after && /[\w.]/.test(after)) fail(after === "." ? "floating point is not supported" : `bad number ${m[0]}${after}`);
             const d = m[1];
             const v = /^0[xXbB]/.test(d) ? Number(d) : d.length > 1 && d[0] === "0" ? parseInt(d, 8) : parseInt(d, 10);
-            if (v > 0xffff) fail(`${d} does not fit in 16 bits`);
+            if (v > 0xffffffff) fail(`${d} does not fit in 32 bits`);
+            if (/ll/i.test(m[2])) fail("long long is not supported");
+            // A decimal constant that does not fit in an int is a long; the
+            // others may also be unsigned.
+            const u = /u/i.test(m[2]);
+            const decimal = d[0] !== "0" && !u;
+            const long = /l/i.test(m[2]) || v > 0xffff || (decimal && v > 0x7fff);
             p += m[0].length;
-            push({ k: "num", s: m[0], v, uns: /u/i.test(m[2]) || v > 0x7fff });
+            push({ k: "num", s: m[0], v, uns: u || v > (long ? 0x7fffffff : 0x7fff), long });
             continue;
         }
         if (c === '"') {

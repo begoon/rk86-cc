@@ -1,16 +1,18 @@
 // Differential fuzzer: random programs go through this compiler and through
 // the host's C compiler (with 16-bit arithmetic spelled out), and must print
-// the same.   bun test/fuzz.ts [count] [seed]
+// the same. Programs with odd seeds also use 32-bit integers.   bun test/fuzz.ts [count] [seed]
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { exec } from "./util.ts";
 
-type T = "char" | "signed char" | "int" | "unsigned";
-interface E { rk: string; host: string; t: "int" | "unsigned" }
+type W = "int" | "unsigned" | "long" | "unsigned long";
+type T = "char" | "signed char" | W;
+interface E { rk: string; host: string; t: W }
+const isLong = (t: T) => t === "long" || t === "unsigned long";
 interface V { name: string; t: T; ro?: boolean; host?: string }
 
-function generate(seed: number): { rk: string; host: string } {
+function generate(seed: number, wide: boolean): { rk: string; host: string } {
     let state = (seed * 2654435761 + 12345) >>> 0;
     const rnd = (n: number) => {
         state ^= state << 13; state >>>= 0;
@@ -20,7 +22,8 @@ function generate(seed: number): { rk: string; host: string } {
     };
     const pick = <X>(a: readonly X[]): X => a[rnd(a.length)];
     const types: T[] = ["char", "char", "signed char", "int", "int", "unsigned"];
-    const H: Record<T, string> = { char: "u8", "signed char": "i8", int: "i16", unsigned: "u16" };
+    if (wide) types.push("long", "long", "unsigned long");
+    const H: Record<T, string> = { char: "u8", "signed char": "i8", int: "i16", unsigned: "u16", long: "i32", "unsigned long": "u32" };
     let rk = "";
     let host = "";
     const both = (a: string, b = a) => { rk += a + "\n"; host += b + "\n"; };
@@ -36,12 +39,18 @@ function generate(seed: number): { rk: string; host: string } {
     let pureBody = false; // the function being generated changes only its own variables
 
     const constant = (): E => {
+        if (wide && rnd(4) === 0) {
+            const v = pick([0, 1, 2, 10, 255, 256, 32768, 40000, 65535, 65536, 65537, 70000, 100000, 131072, 1000000, 16777216, 2147483647, rnd(2 ** 31), rnd(2 ** 20)]);
+            if (rnd(4) === 0) return { rk: `(-${v}L)`, host: `((i32)-${v})`, t: "long" };
+            if (rnd(4) === 0) return { rk: `${v}UL`, host: `((u32)${v})`, t: "unsigned long" };
+            return { rk: v > 32767 && rnd(2) ? `${v}` : `${v}L`, host: `((i32)${v})`, t: "long" };
+        }
         const v = pick([0, 1, 2, 3, 5, 7, 8, 10, 15, 16, 31, 78, 100, 127, 128, 129, 200, 254, 255, 256, 257, 300, 1000, 4095, 4096, 32767, rnd(256), rnd(32768)]);
         if (rnd(5) === 0) return { rk: `(-${v})`, host: `((i16)-${v})`, t: "int" };
         if (rnd(9) === 0) return { rk: `${v}u`, host: `((u16)${v})`, t: "unsigned" };
         return { rk: `${v}`, host: `((i16)${v})`, t: "int" };
     };
-    const load = (n: string, t: T, hn = n): E => (t === "unsigned" ? { rk: n, host: `((u16)${hn})`, t: "unsigned" } : { rk: n, host: `((i16)${hn})`, t: "int" });
+    const load = (n: string, t: T, hn = n): E => (t === "unsigned" || isLong(t) ? { rk: n, host: `((${H[t]})${hn})`, t: t as W } : { rk: n, host: `((i16)${hn})`, t: "int" });
     const index = (n: number, d: number): E => {
         const e = expr(d - 1);
         return n === 256 ? { rk: `(char)(${e.rk})`, host: `(u8)(${e.host})`, t: "int" } : { rk: `(${e.rk} & ${n - 1})`, host: `(${e.host} & ${n - 1})`, t: "int" };
@@ -61,8 +70,8 @@ function generate(seed: number): { rk: string; host: string } {
             return n ? { rk: `${p.name}[${n}]`, host: `${p.name}[${n}]`, t: p.t } : { rk: `*${p.name}`, host: `*${p.name}`, t: p.t };
         }
         if (k === 3 && !own) {
-            const f = pick(["a", "b", "c", "d"] as const);
-            const t = ({ a: "char", b: "int", c: "signed char", d: "unsigned" } as const)[f];
+            const f = pick(wide ? (["a", "b", "c", "d", "e", "e"] as const) : (["a", "b", "c", "d"] as const));
+            const t = ({ a: "char", b: "int", c: "signed char", d: "unsigned", e: "long" } as const)[f];
             const s = pick(["gs", "gp->", "sa"]);
             if (s === "sa") {
                 const i = index(4, d);
@@ -75,8 +84,8 @@ function generate(seed: number): { rk: string; host: string } {
         const v = rnd(3) && scope.some((x) => !write || !x.ro) ? pick(scope.filter((x) => !write || !x.ro)) : pick(vs);
         return { rk: v.name, host: v.name, t: v.t };
     };
-    const arith = (l: E, r: E): "int" | "unsigned" => (l.t === "unsigned" || r.t === "unsigned" ? "unsigned" : "int");
-    const C = { int: "i16", unsigned: "u16" };
+    const arith = (l: { t: T }, r: { t: T }): W => ([l.t, r.t].includes("unsigned long") ? "unsigned long" : isLong(l.t) || isLong(r.t) ? "long" : l.t === "unsigned" || r.t === "unsigned" ? "unsigned" : "int");
+    const C: Record<W, string> = { int: "i16", unsigned: "u16", long: "i32", "unsigned long": "u32" };
     const expr = (d: number): E => {
         if (d <= 0) {
             if (rnd(3) === 0) return constant();
@@ -98,17 +107,17 @@ function generate(seed: number): { rk: string; host: string } {
             const x = c ?? expr(d - 1);
             const r: E = { rk: `(${x.rk} | 1)`, host: `((${C[x.t]})(${x.host} | 1))`, t: x.t };
             const t = arith(l, r);
-            return { rk: `(${l.rk} ${op} ${r.rk})`, host: `((${C[t]})((${C[t]})${l.host} ${op} (${C[t]})${r.host}))`, t };
+            return { rk: `(${l.rk} ${op} ${r.rk})`, host: t === "long" ? `(${op === "/" ? "ldiv" : "lmod"}_(${l.host}, ${r.host}))` : `((${C[t]})((${C[t]})${l.host} ${op} (${C[t]})${r.host}))`, t };
         }
         if (k < 15) {
             const l = expr(d - 1);
             const op = pick(["<<", ">>"]);
             if (rnd(4)) {
-                const n = rnd(16);
+                const n = rnd(isLong(l.t) ? 32 : 16);
                 return { rk: `(${l.rk} ${op} ${n})`, host: `((${C[l.t]})(${op === "<<" ? "(u32)" : ""}${l.host} ${op} ${n}))`, t: l.t };
             }
             const r = expr(d - 1);
-            return { rk: `(${l.rk} ${op} (${r.rk} & 15))`, host: `((${C[l.t]})(${op === "<<" ? "(u32)" : ""}${l.host} ${op} (${r.host} & 15)))`, t: l.t };
+            return { rk: `(${l.rk} ${op} (${r.rk} & ${isLong(l.t) ? 31 : 15}))`, host: `((${C[l.t]})(${op === "<<" ? "(u32)" : ""}${l.host} ${op} (${r.host} & ${isLong(l.t) ? 31 : 15})))`, t: l.t };
         }
         if (k < 18) {
             const c = cond(d - 1);
@@ -129,7 +138,7 @@ function generate(seed: number): { rk: string; host: string } {
         if (k === 20 || k === 21) {
             const t = pick(types);
             const e = expr(d - 1);
-            return { rk: `((${t})${e.rk})`, host: `(${t === "unsigned" ? "(u16)" : `(i16)(${H[t]})`}${e.host})`, t: t === "unsigned" ? "unsigned" : "int" };
+            return { rk: `((${t})${e.rk})`, host: `(${t === "unsigned" || isLong(t) ? `(${H[t]})` : `(i16)(${H[t]})`}${e.host})`, t: t === "unsigned" || isLong(t) ? (t as W) : "int" };
         }
         // C leaves the order of calls in an expression open, so only
         // functions without side effects take part in expressions.
@@ -137,10 +146,12 @@ function generate(seed: number): { rk: string; host: string } {
         if (pure.length) return callOf(pick(pure), d);
         return expr(0);
     };
+    // the arguments of a call through a pointer must fit in registers
+    const byPointer = (f: F) => !f.rec && f.params.length <= 2 && !(f.params.length === 2 && f.params.every(isLong));
     const callOf = (f: F, d: number): E => {
             const args = f.params.map((_, n) => (n === 0 && f.rec ? { rk: String(rnd(5)), host: String(rnd(1) * 0), t: "int" as const } : expr(d - 1 - rnd(2))));
             if (f.rec) args[0].host = args[0].rk;
-            const viaPtr = !f.rec && f.params.length <= 2 && rnd(4) === 0;
+            const viaPtr = byPointer(f) && rnd(4) === 0;
             const name = viaPtr ? `(p_${f.name})` : f.name;
             return load(`${name}(${args.map((a) => a.rk).join(", ")})`, f.ret, `${name}(${args.map((a) => a.host).join(", ")})`);
     };
@@ -164,7 +175,47 @@ function generate(seed: number): { rk: string; host: string } {
     };
 
     const stmt = (d: number, ind: string, ret?: T): void => {
-        const k = rnd(24);
+        const k = rnd(27);
+        if (k === 26 && !pureBody) {
+            // struct assignment, then a use of what was there before
+            const at = () => { const i = rnd(5); return i < 4 ? `sa[${i}]` : rnd(2) ? "gs" : "*gp"; };
+            const [to, from] = [at(), at()];
+            both(`${ind}${to} = ${from};`);
+            return both(`${ind}g_sum += ${to === "*gp" ? "gp->" : to + "."}b;`, `${ind}g_sum = (u16)(g_sum + ${to === "*gp" ? "gp->" : to + "."}b);`);
+        }
+        if (k === 25) {
+            // the value of an assignment
+            const vs = [...scope, ...(pureBody ? [] : globals)].filter((x) => !x.ro);
+            const v = pick(vs);
+            const w = pick(vs);
+            const e = expr(2);
+            if (v === w) return stmt(d - 1, ind, ret);
+            if (rnd(2)) return both(`${ind}${v.name} = ${w.name} = ${e.rk};`, `${ind}${v.name} = (${H[v.t]})(${w.name} = (${H[w.t]})${e.host});`);
+            const t = arith(w, e);
+            return both(`${ind}${v.name} = ${w.name} -= ${e.rk};`, `${ind}${v.name} = (${H[v.t]})(${w.name} = (${H[w.t]})((u32)(${C[t]})${w.name} - (u32)(${C[t]})${e.host}));`);
+        }
+        if (k === 24) {
+            // plain truth, and a switch with scattered cases
+            const e = expr(2);
+            if (rnd(2)) {
+                const f = expr(1);
+                both(`${ind}if (${e.rk} && ${f.rk}) {`, `${ind}if (${e.host} && ${f.host}) {`);
+                stmt(0, ind + "  ", ret);
+                return both(`${ind}}`);
+            }
+            const picked = isLong(e.t) ? pick([[0, 1, 65536, 65537, 131072], [5, 70000, 3], [0, 1, 2, 3]]) : pick([[0, 1, 300, 1000], [0, 1, 2, 3], [0, 256, 512]]);
+            both(`${ind}switch (${e.rk}) {`, `${ind}switch (${e.host}) {`);
+            for (const c of picked) {
+                both(`${ind}case ${c}:`);
+                stmt(0, ind + "  ", ret);
+                if (rnd(3)) both(`${ind}  break;`);
+            }
+            if (rnd(2)) {
+                both(`${ind}default:`);
+                stmt(0, ind + "  ", ret);
+            }
+            return both(`${ind}}`);
+        }
         if (k >= 22) {
             // n % k beside n / k, in either order, with and without reuse of n
             const vs = [...scope, ...(pureBody ? [] : globals)].filter((x) => !x.ro);
@@ -173,8 +224,8 @@ function generate(seed: number): { rk: string; host: string } {
             const q = rnd(2) ? n : pick(vs);
             const m = pick(vs);
             const by = pick(["3", "7u", "10", "10u", "200", "255u", "256u", "300u", "1000", "40000u"]);
-            const u = by.endsWith("u") || n.t === "unsigned";
-            const part = (op: string) => [`${n.name} ${op} ${by}`, u ? `(u16)${n.name} ${op} ${by}` : `(i16)${n.name} ${op} ${by}`];
+            const t = arith(n, { t: by.endsWith("u") ? "unsigned" : "int" });
+            const part = (op: string) => [`${n.name} ${op} ${by}`, `(${C[t]})${n.name} ${op} (${C[t]})${parseInt(by)}`];
             const [dr, dh] = part("/");
             const [mr, mh] = part("%");
             const set = (v: V, r: string, h: string) => both(`${ind}${v.name} = ${r};`, `${ind}${v.name} = (${H[v.t]})(${h});`);
@@ -200,8 +251,7 @@ function generate(seed: number): { rk: string; host: string } {
             const l = lvalue(1, true);
             const op = pick(["+", "-", "&", "|", "^", "*", "+", "-"]);
             const e = expr(1 + rnd(2));
-            const lt = l.t === "unsigned" ? "unsigned" : "int";
-            const t = lt === "unsigned" || e.t === "unsigned" ? "unsigned" : "int";
+            const t = arith(l, e);
             // the index must be computed once and before the right side on the host too
             return both(`${ind}${l.rk} ${op}= ${e.rk};`, `${ind}{ ${H[l.t]} *q = &${l.host}; *q = (${H[l.t]})((u32)(${C[t]})*q ${op} (u32)(${C[t]})${e.host}); }`);
         }
@@ -285,11 +335,15 @@ function generate(seed: number): { rk: string; host: string } {
     };
 
     host += `#include <stdio.h>
-typedef unsigned char u8; typedef signed char i8; typedef short i16; typedef unsigned short u16; typedef unsigned u32;
+typedef unsigned char u8; typedef signed char i8; typedef short i16; typedef unsigned short u16; typedef int i32; typedef unsigned u32;
+static i32 ldiv_(i32 a, i32 b) { return b == -1 ? (i32)-(u32)a : a / b; }
+static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
+#define L(x) printf("%d ", (int)(x))
 #define P(x) printf("%u ", (unsigned)(u16)(x))
 `;
-    rk += `#include <stdio.h>\n#define P(x) printf("%u ", (unsigned)(x))\n`;
-    both("struct S { char a; int b; signed char c; unsigned d; };", "struct S { u8 a; i16 b; i8 c; u16 d; };");
+    rk += `#include <stdio.h>\n#define P(x) printf("%u ", (unsigned)(x))\n#define L(x) printf("%ld ", (long)(x))\n`;
+    both(`struct S { char a; int b; signed char c; unsigned d; ${wide ? "long e; " : ""}};`, `struct S { u8 a; i16 b; i8 c; u16 d; ${wide ? "i32 e; " : ""}};`);
+    const print = (t: T) => (isLong(t) ? "L" : "P");
     both("struct S gs, sa[4], *gp = &sa[1];");
     decl("", "unsigned", "g_sum;");
     for (let n = 0; n < 5; n++) {
@@ -300,7 +354,7 @@ typedef unsigned char u8; typedef signed char i8; typedef short i16; typedef uns
     }
     for (let n = 0; n < 3; n++) {
         const t = pick(types);
-        const size = pick([4, 8, 16, 256]);
+        const size = pick(isLong(t) ? [4, 8, 16] : [4, 8, 16, 256]);
         arrays.push({ name: `arr${n}`, t, n: size });
         const init = rnd(2) ? ` = { ${Array.from({ length: 4 }, () => rnd(100)).join(", ")} }` : "";
         const al = size === 256 && t.includes("char") && !init && rnd(2);
@@ -363,7 +417,7 @@ typedef unsigned char u8; typedef signed char i8; typedef short i16; typedef uns
         ptrs = [];
         pureBody = false;
         funcs.push(f);
-        if (!rec && params.length <= 2) both(`${ret} (*p_f${n})(${params.join(", ") || "void"}) = f${n};`, `${H[ret]} (*p_f${n})(${params.map((t) => H[t]).join(", ") || "void"}) = f${n};`);
+        if (byPointer(f)) both(`${ret} (*p_f${n})(${params.join(", ") || "void"}) = f${n};`, `${H[ret]} (*p_f${n})(${params.map((t) => H[t]).join(", ") || "void"}) = f${n};`);
     }
     both("void main() {", "int main() {");
     scope = [];
@@ -373,10 +427,11 @@ typedef unsigned char u8; typedef signed char i8; typedef short i16; typedef uns
         scope.push({ name: `m${k}`, t });
     }
     for (let k = 0; k < 7; k++) stmt(3, "  ");
-    for (const v of [...scope, ...globals]) both(`  P(${v.name});`);
+    for (const v of [...scope, ...globals]) both(`  ${print(v.t)}(${v.name});`);
+    if (wide) both("  { int k; L(gs.e); for (k = 0; k < 4; k++) L(sa[k].e); }");
     both("  P(g_sum); P(gs.a); P(gs.b); P(gs.c); P(gs.d);");
     both("  { int k; for (k = 0; k < 4; k++) { P(sa[k].a); P(sa[k].b); P(sa[k].c); P(sa[k].d); } }");
-    for (const a of arrays) both(`  { int k; for (k = 0; k < ${a.n}; k++) P(${a.name}[k]); }`);
+    for (const a of arrays) both(`  { int k; for (k = 0; k < ${a.n}; k++) ${print(a.t)}(${a.name}[k]); }`);
     both("}");
     return { rk, host };
 }
@@ -405,7 +460,7 @@ let bad = 0;
 let ran = 0;
 let slow = 0;
 async function one(n: number) {
-    const { rk, host } = generate(n);
+    const { rk, host } = generate(n, n % 2 === 1);
     const base = join(dir, `p${n}`);
     writeFileSync(base + ".c", host);
     writeFileSync(base + ".rk.c", rk);

@@ -831,12 +831,17 @@ export function finish(code: Ins[], ctx: OptContext, tailCalls: boolean): Ins[] 
             const list = [...lists.get(i.id!)!].reverse();
             const slots = list.some((x) => x !== "bc");
             const keep = slots && ((i.ret ?? 0) & HL) !== 0;
-            if (keep) out.push(ins("xchg"));
+            // A long result takes both pairs: park its halves in memory.
+            const wide = keep && ((i.ret ?? 0) & DE) !== 0;
+            const park = (op: string, n: number): Ins => ({ op, mem: { sym: "__lret", n, size: 2 } });
+            if (wide) out.push(park("shld", 0), ins("xchg"), park("shld", 2));
+            else if (keep) out.push(ins("xchg"));
             for (const x of list) {
                 if (x === "bc") out.push(ins("pop", "b"));
                 else out.push(ins("pop", "h"), { op: "shld", mem: { sym: x, n: 0, size: 2 } });
             }
-            if (keep) out.push(ins("xchg"));
+            if (wide) out.push(park("lhld", 2), ins("xchg"), park("lhld", 0));
+            else if (keep) out.push(ins("xchg"));
         } else out.push(i);
     }
     if (tailCalls)

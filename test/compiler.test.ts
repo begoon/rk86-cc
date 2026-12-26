@@ -170,7 +170,7 @@ int CAT(va, lue) = 3; int SELF = 4;
 describe("errors", () => {
     test.each([
         ["void main() { x = 1; }", "1: error: x is not declared"], ["void main() { foo(); }", "foo is not declared"], ["float f; void main() {}", "floating point is not supported"],
-        ["long x; void main() {}", "long is not supported"], ["int f(int a) { return a; }\nvoid main() { f(); }", "2: error: f takes 1 argument, got 0"],
+        ["long long x; void main() {}", "long long is not supported"], ["int f(int a) { return a; }\nvoid main() { f(); }", "2: error: f takes 1 argument, got 0"],
         ["void main() { 5 = 6; }", "cannot be assigned to"], ["const int k = 1; void main() { k = 2; }", "const"], ["void f(); void main() { f(); }", "f() is declared but not defined"],
         ["int x;", "main() is not defined"], ["void main() { break; }", "break outside a loop"], ["void main() { return 1; }", "returns no value"],
         ["void main() { char c = \"\u4e2d\"[0]; }", "not in the RK86 character set"], ["struct S { int a; } s; void main() { s.b = 1; }", "no field b"],

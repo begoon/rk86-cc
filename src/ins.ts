@@ -15,7 +15,7 @@ export const regMask: Record<string, number> = { a: A, b: B, c: C, d: D, e: E, h
 export const pairMask: Record<string, number> = { b: BC, d: DE, h: HL, sp: 0, psw: A | FLAGS };
 // Names used in __reg()/__clobbers() and for the register variables.
 export const placeMask: Record<string, number> = {
-    ...regMask, bc: BC, de: DE, hl: HL, psw: A | FLAGS, cy: CY, zf: ZF,
+    ...regMask, bc: BC, de: DE, hl: HL, dehl: DE | HL, psw: A | FLAGS, cy: CY, zf: ZF,
 };
 
 // A constant operand: a number or a symbol plus an offset.

@@ -49,13 +49,14 @@ bunx rk86 hello.rk          # the terminal emulator
 
 ## The language
 
-- `char` (unsigned), `signed char`, 16-bit `int` and `unsigned`, `_Bool`,
-  pointers, arrays, `struct`, `union`, `enum`, `typedef`, function pointers.
+- `char` (unsigned), `signed char`, 16-bit `int` and `unsigned`, 32-bit `long`
+  and `unsigned long`, `_Bool`, pointers, arrays, `struct`, `union`, `enum`, `typedef`, function pointers.
 - All C statements, all initializers, prototypes and K&R definitions, and a
   full preprocessor.
-- **Not supported:** `long`, `float`, bit-fields, passing or returning a
+- **Not supported:** `long long`, `float`, bit-fields, passing or returning a
   struct by value, defining variadic functions. `printf` needs a literal
-  format, because it is turned into direct calls at compile time.
+  format, because it is turned into direct calls at compile time. Longs print with
+  `%ld`, `%lu` and `%lx`.
 - Russian text in strings becomes KOI-7. Lower-case Latin codes show as
   Cyrillic on this machine, so use upper case or `--upper`.
 

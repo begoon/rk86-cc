@@ -121,3 +121,58 @@ void __pf_strw(const char *s, char width) {
     }
     rk_puts(s);
 }
+
+// %ld, %lu and %lx
+const unsigned long __pf_lpowers[] = { 1000000000, 100000000, 10000000, 1000000, 100000, 10000, 1000, 100, 10, 1 };
+
+void __pf_ulong(unsigned long n, char width, char pad, char minus) {
+    const unsigned long *p = __pf_lpowers;
+    char text[11];
+    char *to = text;
+    char left = 10;
+    do {
+        char digit = '0';
+        while (n >= *p) {
+            n -= *p;
+            digit++;
+        }
+        p++;
+        if (digit != '0' || to != text || left == 1) *to++ = digit;
+    } while (--left);
+    *to = 0;
+    left = to - text;
+    if (minus) {
+        left++;
+        if (pad == '0') rk_putc('-');
+    }
+    while (width > left) {
+        rk_putc(pad);
+        width--;
+    }
+    if (minus && pad != '0') rk_putc('-');
+    rk_puts(text);
+}
+void __pf_long(long n, char width, char pad) {
+    char minus = 0;
+    if (n < 0) {
+        n = -n;
+        minus = 1;
+    }
+    __pf_ulong(n, width, pad, minus);
+}
+void __pf_hexl(unsigned long n, char width, char pad) {
+    char shown = 0;
+    char left = 8;
+    while (width > 8) {
+        rk_putc(pad);
+        width--;
+    }
+    do {
+        char d = n >> 28;
+        n <<= 4;
+        if (d || shown || left == 1) {
+            shown = 1;
+            rk_putc(d < 10 ? d + '0' : d + ('A' - 10));
+        } else if (width >= left) rk_putc(pad);
+    } while (--left);
+}

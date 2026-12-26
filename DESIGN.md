@@ -29,7 +29,8 @@ pays that price on every access. Most decisions here follow from it.
 
 A register pair already taken by one kind is skipped by the other, so
 `f(unsigned x, char y)` gets `x` in HL and `y` in A. Results come back in A or
-HL. A callee may destroy anything; the caller saves B and C only when it has
+HL. A `long` argument counts as two words, the low one first, and a `long`
+result comes back in DE:HL, with the high word in DE. A callee may destroy anything; the caller saves B and C only when it has
 something there and the callee really changes them.
 
 So `int add(int a, int b) { return a + b; }` is `dad d / ret`.
@@ -60,15 +61,31 @@ ROM may need different lists.
 | --- | --- |
 | `lexer.ts`, `preprocessor.ts` | tokens, macros |
 | `parser.ts`, `ast.ts` | typed tree, constant folding, value ranges |
+| `long.ts` | 32-bit values turned into words and helper calls |
 | `lower.ts` | reachability, call graph, recursion, narrow and countdown loops |
 | `codegen.ts` | several sequences for every expression; the cheapest valid one wins |
 | `optimizer.ts` | value tracking, dead code, jumps, tail calls |
 | `ins.ts` | what every instruction reads, writes and costs |
-| `runtime.ts` | multiply, divide, shifts, linked only when used |
+| `runtime.ts` | multiply, divide, shifts, 32-bit arithmetic, linked only when used |
 | `compiler.ts` | register allocation, memory layout, assembly |
 
 Variables are given B, C or BC by trial: each promising choice is compiled and
 costed, with loops weighted, and the cheapest is kept.
+
+## 32-bit integers
+
+A `long` does not fit in the registers together with anything else, so longs
+stay in memory and are changed in place: `x += y` is `lxi d,y / lxi h,x /
+call __ladd`, 9 bytes and about 145 T-states. `long.ts` rewrites every long
+expression into such steps before the rest of the compiler sees it, so the
+code generator still knows only bytes and words.
+
+- Values known to fit in 16 bits are computed in 16 bits, whatever their type.
+- `x >> 16`, `x == 0`, `x < 0`, `x & 0xFF` and `(int)x` touch only the words
+  they need.
+- `(long)a * b` on two ints is one 16 x 16 multiplication.
+- A long whose address no helper needs is split into two word variables, which
+  can live in registers.
 
 ## Writing fast code
 
@@ -81,6 +98,8 @@ costed, with loops weighted, and the cheapest is kept.
 - `v / 8` and `v % 8` are cheap for unsigned `v`; other divisions call a loop,
   fastest when the divisor is below 256. Keep `n % k` and `n / k` in
   neighbouring statements, on unsigned locals: they then share one division.
+- A 32-bit division takes 1200 to 4500 T-states, a multiplication about 2500.
+  Keep operands in ints and write `(long)a * b` where they fit.
 - `-v` shows which variables got registers.
 
 ## Tests
@@ -88,6 +107,8 @@ costed, with loops weighted, and the cheapest is kept.
 `bun test` runs compiled programs on a small 8080 simulator whose monitor
 stubs deliberately destroy every register they are allowed to.
 
-`test/fuzz.ts` writes random programs, compiles each with this compiler and
+`test/long.test.ts` checks every 32-bit operator against exact arithmetic.
+
+`test/fuzz.ts` writes random programs (those with odd seeds use longs), compiles each with this compiler and
 with the host's C compiler, and compares what they print. Run it after any
-change to `codegen.ts`, `optimizer.ts` or `lower.ts`.
+change to `codegen.ts`, `optimizer.ts`, `lower.ts` or `long.ts`.

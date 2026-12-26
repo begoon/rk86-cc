@@ -3,6 +3,7 @@
 import {
     UINT, binary, children, conv, hasEffects, mapExpr, mapStmt, num, range, sizeOf, walkExpr, walkStmt, type CType, type Expr, type FuncDef, type Stmt, type Sym,
 } from "./ast.ts";
+import { lowerLongs } from "./long.ts";
 import type { Unit } from "./parser.ts";
 
 export interface FuncInfo {
@@ -53,7 +54,7 @@ const counterOf = (e?: Expr): Sym | undefined => {
 function upLoop(f: Extract<Stmt, { k: "for" }>): { s: Sym; limit: number } | undefined {
     if (f.step?.k !== "inc" || f.step.d !== 1 || f.c?.k !== "cmp" || f.c.r.k !== "num") return;
     const s = counterOf(f.step.l);
-    if (!s || counterOf(f.c.l) !== s || (f.c.op !== "<" && f.c.op !== "!=")) return;
+    if (!s || sizeOf(s.t) > 2 || counterOf(f.c.l) !== s || (f.c.op !== "<" && f.c.op !== "!=")) return;
     return { s, limit: f.c.r.v & 0xffff };
 }
 
@@ -97,6 +98,7 @@ function narrowCounters(def: FuncDef) {
     });
     walkStmt(def.body, (e) => {
         if (e.k === "addr") bad.add(e.s);
+        if (e.k === "lcall") for (const x of [e.lo, e.hi]) if (x.k === "sym") bad.add(x.s);
         if (e.k !== "assign" && e.k !== "inc" && e.k !== "rmw") return;
         if (e.l.k !== "sym") return;
         const s = e.l.s;
@@ -206,6 +208,7 @@ function joinDivisions(f: FuncInfo, unit: Unit) {
             let hit = false;
             walkExpr(code, (e) => {
                 if ((e.k === "assign" || e.k === "inc" || e.k === "rmw") && e.l.k === "sym" && e.l.s === s) hit = true;
+                if (e.k === "lcall" && [e.lo, e.hi].some((x) => x.k === "sym" && x.s === s)) hit = true;
             });
             return hit;
         };
@@ -266,6 +269,7 @@ export function lower(unit: Unit, entry = "main"): Program {
         const info: FuncInfo = { sym: s, def, calls: new Set(), indirect: false, scc: 0, recursive: false };
         infos.set(s, info);
         def.body = simplifyStmt(def.body);
+        lowerLongs(def, unit, (t) => newTemp(info, unit, t));
         narrowCounters(def);
         def.body = mapStmt(def.body, (e) => compound(e, (t) => newTemp(info, unit, t)));
         walkStmt(
@@ -348,7 +352,7 @@ export function lower(unit: Unit, entry = "main"): Program {
 // restored after it, so arguments must not change them: f(x++) becomes
 // t = x++, f(t).
 function settleArguments(f: FuncInfo, unit: Unit) {
-    const changesLocal = (e: Expr): boolean => ((e.k === "assign" || e.k === "inc" || e.k === "rmw") && e.l.k === "sym" && !!e.l.s.local) || children(e).some(changesLocal);
+    const changesLocal = (e: Expr): boolean => ((e.k === "assign" || e.k === "inc" || e.k === "rmw") && e.l.k === "sym" && !!e.l.s.local) || e.k === "lcall" || children(e).some(changesLocal);
     f.def.body = mapStmt(f.def.body, (e) => {
         if (e.k !== "call" || !e.args.some(changesLocal)) return e;
         const pre: Expr[] = [];
@@ -386,7 +390,13 @@ function stackFrame(f: FuncInfo, unit: Unit) {
         return e.k === "addr" ? p : { k: "deref", p, t: e.t };
     });
     // ++ on a variable that has just moved needs lowering like any other *p.
-    def.body = mapStmt(def.body, (e) => compound(e, (t) => newTemp(f, unit, t)));
+    // So does storing the result of a function returning a long.
+    def.body = mapStmt(def.body, (e) => {
+        if (e.k !== "lcall" || e.lo.k !== "deref") return compound(e, (t) => newTemp(f, unit, t));
+        const [lo, hi] = [0, 1].map((): Expr => ({ k: "sym", s: newTemp(f, unit, UINT), off: 0, t: UINT }));
+        const set = (l: Expr, r: Expr): Expr => ({ k: "assign", t: l.t, l, r: { ...r } });
+        return { k: "comma", l: { ...e, lo, hi }, r: { k: "comma", l: set(e.lo, lo), r: set(e.hi, hi), t: e.t }, t: e.t };
+    });
     for (const s of moved) {
         s.onStack = { fp, off: homes.get(s)! };
         s.narrow = undefined;

@@ -14,11 +14,11 @@ export interface Param {
 }
 export type CType = { vol?: boolean; konst?: boolean } & (
     | { k: "void" }
-    | { k: "int"; size: 1 | 2; signed: boolean; bool?: boolean }
+    | { k: "int"; size: 1 | 2 | 4; signed: boolean; bool?: boolean }
     | { k: "ptr"; to: CType }
     | { k: "arr"; of: CType; n: number } // n < 0: size not known yet
     | { k: "struct"; tag: { name: string; fields?: Field[]; size: number; union: boolean } }
-    | { k: "func"; ret: CType; params: Param[]; variadic?: boolean; old?: boolean; at?: number; clobbers?: number; returns?: string }
+    | { k: "func"; ret: CType; params: Param[]; variadic?: boolean; old?: boolean; at?: number; clobbers?: number; returns?: string; wide?: boolean } // wide: a long in DE:HL, see long.ts
 );
 export type FuncType = Extract<CType, { k: "func" }>;
 
@@ -27,6 +27,8 @@ export const U8: CType = { k: "int", size: 1, signed: false };
 export const I8: CType = { k: "int", size: 1, signed: true };
 export const INT: CType = { k: "int", size: 2, signed: true };
 export const UINT: CType = { k: "int", size: 2, signed: false };
+export const LONG: CType = { k: "int", size: 4, signed: true };
+export const ULONG: CType = { k: "int", size: 4, signed: false };
 export const BOOL: CType = { k: "int", size: 1, signed: false, bool: true };
 export const ptr = (to: CType): CType => ({ k: "ptr", to });
 
@@ -41,12 +43,13 @@ export function sizeOf(t: CType): number {
     }
 }
 export const isScalar = (t: CType) => t.k === "int" || t.k === "ptr";
+export const isLong = (t: CType) => t.k === "int" && t.size === 4;
 export const isSigned = (t: CType) => t.k === "int" && t.signed;
 
 export function typeName(t: CType): string {
     switch (t.k) {
         case "void": return "void";
-        case "int": return t.bool ? "bool" : t.size === 1 ? (t.signed ? "signed char" : "char") : t.signed ? "int" : "unsigned";
+        case "int": return t.bool ? "bool" : t.size === 4 ? (t.signed ? "long" : "unsigned long") : t.size === 1 ? (t.signed ? "signed char" : "char") : t.signed ? "int" : "unsigned";
         case "ptr": return typeName(t.to) + "*";
         case "arr": return `${typeName(t.of)}[${t.n < 0 ? "" : t.n}]`;
         case "struct": return `${t.tag.union ? "union" : "struct"} ${t.tag.name}`;
@@ -116,6 +119,14 @@ export type Expr = { t: CType } & (
     | { k: "call"; f?: Sym; p?: Expr; ft: FuncType; args: Expr[] }
     | { k: "copy"; l: Expr; r: Expr; n: number } // memcpy between addresses
     | { k: "divmod"; l: Expr; r: Expr; q: Expr; m: Expr } // q = l / r and m = l % r, unsigned; made by lower.ts
+    // The rest is made by long.ts: 32-bit values as places in memory (given by
+    // their addresses) or as pairs of words.
+    | { k: "lop"; op: string; l: Expr; r?: Expr } // *l op= r
+    | { k: "lcmp"; l: Expr; r: Expr; signed: boolean } // -1, 0 or 1
+    | { k: "lcall"; e: Expr; lo: Expr; hi: Expr } // stores the DE:HL result of e in two word variables
+    | { k: "mulw"; l: Expr; r: Expr; signed: boolean } // word * word, result in DE:HL
+    | { k: "sign"; e: Expr } // 0 or 0xFFFF, the high word of an int
+    | { k: "pair"; l: Expr; r: Expr } // what a function returns in HL and DE
 );
 
 export type Stmt =
@@ -133,6 +144,7 @@ export type Stmt =
     | { k: "asm"; text: string; args: Expr[]; file: string; line: number };
 
 export function wrap(v: number, t: CType): number {
+    if (isLong(t)) return isSigned(t) ? v | 0 : v >>> 0;
     if (t.k === "int" && t.size === 1) return t.signed ? ((v & 0xff) ^ 0x80) - 0x80 : v & 0xff;
     if (isSigned(t)) return ((v & 0xffff) ^ 0x8000) - 0x8000;
     return v & 0xffff;
@@ -150,7 +162,7 @@ export const memOf = (e: Extract<Expr, { k: "sym" }>): Mem => ({
 export function range(e: Expr): [number, number] {
     const t = e.t;
     const full: [number, number] =
-        t.k === "int" ? (t.bool ? [0, 1] : t.size === 1 ? (t.signed ? [-128, 127] : [0, 255]) : t.signed ? [-32768, 32767] : [0, 65535]) : [0, 65535];
+        t.k === "int" ? (t.bool ? [0, 1] : t.size === 4 ? (t.signed ? [-(2 ** 31), 2 ** 31 - 1] : [0, 2 ** 32 - 1]) : t.size === 1 ? (t.signed ? [-128, 127] : [0, 255]) : t.signed ? [-32768, 32767] : [0, 65535]) : [0, 65535];
     const fit = (lo: number, hi: number): [number, number] => (lo >= full[0] && hi <= full[1] ? [lo, hi] : full);
     switch (e.k) {
         case "num": return [e.v, e.v];
@@ -170,6 +182,7 @@ export function range(e: Expr): [number, number] {
             const [a, b] = range(e.e);
             return fit(-b, -a);
         }
+        case "lcmp": return [-1, 1];
         case "bin": {
             const [a, b] = range(e.l);
             const [c, d] = range(e.r);
@@ -192,8 +205,8 @@ export function range(e: Expr): [number, number] {
                     while (m <= Math.max(b, d)) m *= 2;
                     return fit(0, m - 1);
                 }
-                case "<<": return c === d && c >= 0 && c < 16 && a >= 0 ? fit(a << c, b * 2 ** c) : full;
-                case ">>": return a >= 0 ? (c === d && c >= 0 && c < 16 ? [a >> c, b >> c] : [0, b]) : full;
+                case "<<": return c === d && c >= 0 && c < 32 && a >= 0 ? fit(a * 2 ** c, b * 2 ** c) : full;
+                case ">>": return a >= 0 ? (c === d && c >= 0 && c < 32 ? [Math.floor(a / 2 ** c), Math.floor(b / 2 ** c)] : [0, b]) : full;
                 case "/": return a >= 0 && c > 0 ? [Math.floor(a / d), Math.floor(b / c)] : full;
                 case "%": return a >= 0 && c > 0 ? [0, Math.min(b, d - 1)] : full;
             }
@@ -205,8 +218,10 @@ export function range(e: Expr): [number, number] {
 export function children(e: Expr): Expr[] {
     switch (e.k) {
         case "deref": return [e.p];
-        case "bin": case "cmp": case "land": case "lor": case "comma": case "assign": case "rmw": case "copy": return [e.l, e.r];
-        case "neg": case "not": case "lnot": case "cast": return [e.e];
+        case "bin": case "cmp": case "land": case "lor": case "comma": case "assign": case "rmw": case "copy": case "lcmp": case "mulw": case "pair": return [e.l, e.r];
+        case "lop": return e.r ? [e.l, e.r] : [e.l];
+        case "lcall": return [e.e, e.lo, e.hi];
+        case "neg": case "not": case "lnot": case "cast": case "sign": return [e.e];
         case "sel": return [e.c, e.a, e.b];
         case "divmod": return [e.l, e.r, e.q, e.m];
         case "inc": return [e.l];
@@ -214,20 +229,22 @@ export function children(e: Expr): Expr[] {
         default: return [];
     }
 }
-export function mapExpr(e: Expr, f: (e: Expr) => Expr): Expr {
-    const m = (x: Expr) => mapExpr(x, f);
+export const mapExpr = (e: Expr, f: (e: Expr) => Expr): Expr => f(mapChildren(e, (x) => mapExpr(x, f)));
+export function mapChildren(e: Expr, m: (e: Expr) => Expr): Expr {
     let n: Expr = e;
     switch (e.k) {
         case "deref": n = { ...e, p: m(e.p) }; break;
-        case "bin": case "cmp": case "land": case "lor": case "comma": case "assign": case "rmw": case "copy": n = { ...e, l: m(e.l), r: m(e.r) }; break;
-        case "neg": case "not": case "lnot": case "cast": n = { ...e, e: m(e.e) }; break;
+        case "bin": case "cmp": case "land": case "lor": case "comma": case "assign": case "rmw": case "copy": case "lcmp": case "mulw": case "pair": n = { ...e, l: m(e.l), r: m(e.r) }; break;
+        case "lop": n = { ...e, l: m(e.l), r: e.r && m(e.r) }; break;
+        case "lcall": n = { ...e, e: m(e.e), lo: m(e.lo), hi: m(e.hi) }; break;
+        case "neg": case "not": case "lnot": case "cast": case "sign": n = { ...e, e: m(e.e) }; break;
         case "sel": n = { ...e, c: m(e.c), a: m(e.a), b: m(e.b) }; break;
         case "divmod": n = { ...e, l: m(e.l), r: m(e.r), q: m(e.q), m: m(e.m) }; break;
         case "inc": n = { ...e, l: m(e.l) }; break;
         case "call": n = { ...e, p: e.p && m(e.p), args: e.args.map(m) }; break;
         default: n = { ...e };
     }
-    return f(n);
+    return n;
 }
 export function walkExpr(e: Expr, f: (e: Expr) => void) {
     f(e);
@@ -263,7 +280,7 @@ export function mapStmt(s: Stmt, f: (e: Expr) => Expr): Stmt {
         default: return s;
     }
 }
-const effectful = new Set(["assign", "rmw", "inc", "call", "copy", "divmod"]);
+const effectful = new Set(["assign", "rmw", "inc", "call", "copy", "divmod", "lop", "lcall"]);
 export function hasEffects(e: Expr): boolean {
     // Reading a volatile object or a hardware register is an effect.
     if (e.k === "sym" && (e.t.vol || (e.s.at !== undefined && isScalar(e.s.t)))) return true;
@@ -278,10 +295,76 @@ export function conv(e: Expr, t: CType): Expr {
     if (e.k === "addr" && sizeOf(t) === 2) return { ...e, t };
     if (sizeOf(e.t) === 2 && sizeOf(t) === 2 && e.k === "cast" && sizeOf(e.e.t) === 2) return { k: "cast", t, e: e.e };
     if (e.t.k === "int" && t.k === "int" && e.t.size === t.size && e.t.signed === t.signed) return e;
+    if (isLong(e.t)) {
+        if (e.k === "cast" && isLong(t)) return conv(e.e, t);
+        if (!isLong(t)) {
+            // Only the low bits matter: compute in 16 bits where they do not
+            // depend on the high ones.
+            if (e.k === "cast" && isScalar(e.e.t)) return conv(e.e, t);
+            if (e.k === "bin" && "+-*&|^".includes(e.op)) return conv(binary(e.op, conv(e.l, UINT), conv(e.r, UINT), UINT), t);
+            if (e.k === "bin" && e.op === "<<" && e.r.k === "num") return conv(e.r.v > 15 && !hasEffects(e.l) ? num(0, UINT) : binary("<<", conv(e.l, UINT), e.r, UINT), t);
+            if (e.k === "neg" || e.k === "not") return conv({ ...e, e: conv(e.e, UINT), t: UINT }, t);
+            if (e.k === "sel") return { ...e, a: conv(e.a, t), b: conv(e.b, t), t };
+        }
+    }
     return { k: "cast", t, e };
 }
 
+// The 16-bit type that holds every one of these ranges, if there is one.
+function narrowType(...rs: [number, number][]): CType | undefined {
+    if (rs.every(([a, b]) => a >= 0 && b <= 65535)) return UINT;
+    if (rs.every(([a, b]) => a >= -32768 && b <= 32767)) return INT;
+}
+
+function binaryLong(op: BinOp, l: Expr, r: Expr, t: CType): Expr {
+    const shift = op === "<<" || op === ">>";
+    if (l.k === "num" && r.k === "num") {
+        const a = l.v;
+        const b = r.v;
+        const n = shift ? b & 255 : 0;
+        switch (op) {
+            case "+": return num(a + b, t);
+            case "-": return num(a - b, t);
+            case "*": return num(Math.imul(a, b), t);
+            case "&": return num(a & b, t);
+            case "|": return num(a | b, t);
+            case "^": return num(a ^ b, t);
+            case "<<": return num(n > 31 ? 0 : a << n, t);
+            case ">>": return num(Math.floor(a / 2 ** Math.min(n, 40)), t);
+            case "/": if (b) return num(Math.trunc(a / b), t); break;
+            case "%": if (b) return num(a % b, t); break;
+        }
+    }
+    if (l.k === "num" && "+*&|^".includes(op)) [l, r] = [r, l];
+    const node: Expr = { k: "bin", op, l, r, t };
+    // Values that fit in 16 bits are computed in 16 bits.
+    const count = r.k === "num" && r.v >= 0 && r.v < 16;
+    if (!shift || count) {
+        const small = narrowType(range(l), range(node), ...(shift ? [] : [range(r)]));
+        if (small && (small === UINT || (op !== "/" && op !== "%") || (r.k === "num" && r.v !== -1)))
+            return conv(binary(op, conv(l, small), shift ? r : conv(r, small), small), t);
+    }
+    if (r.k !== "num") return node;
+    const v = r.v;
+    if (op === "-") return binaryLong("+", l, num(-v, t), t);
+    if (op === "+" || op === "|" || op === "^" || shift) if (v === 0) return conv(l, t);
+    if (op === "+" && l.k === "bin" && l.op === "+" && l.r.k === "num") return binaryLong("+", l.l, num(l.r.v + v, t), t);
+    if (op === "*" && v === 0 && !hasEffects(l)) return num(0, t);
+    if ((op === "*" || op === "/") && v === 1) return conv(l, t);
+    if (v > 0 && Number.isInteger(Math.log2(v))) {
+        if (op === "*") return binaryLong("<<", l, num(Math.log2(v)), t);
+        if (range(l)[0] >= 0 || !isSigned(t)) {
+            if (op === "/") return binaryLong(">>", l, num(Math.log2(v)), t);
+            if (op === "%") return binaryLong("&", l, num(v - 1, t), t);
+        }
+    }
+    if (op === "&" && v === 0 && !hasEffects(l)) return num(0, t);
+    if (op === "&" && (v | 0) === -1) return conv(l, t);
+    return node;
+}
+
 export function binary(op: BinOp, l: Expr, r: Expr, t: CType): Expr {
+    if (isLong(t)) return binaryLong(op, l, r, t);
     if (l.k === "num" && r.k === "num") {
         const a = l.v;
         const b = r.v;
@@ -366,6 +449,10 @@ export function cmp(op: CmpOp, l: Expr, r: Expr): Expr {
         if (a >= d && op === ">=") return yes;
         if (a >= d && op === "<") return no;
         if (a === b && c === d && a === c) return op === "==" || op === "<=" || op === ">=" ? yes : no;
+    }
+    if (isLong(l.t)) {
+        const small = narrowType([a, b], [c, d]);
+        if (small) return cmp(op, conv(l, small), conv(r, small));
     }
     // x > k is x >= k+1
     if (r.k === "num") {

@@ -44,6 +44,7 @@ export function places(ft: FuncType, f?: Sym): Place[] {
 }
 export function resultPlace(ft: FuncType): string | undefined {
     if (ft.ret.k === "void") return undefined;
+    if (ft.wide) return "dehl"; // a long: the high word in DE, the low one in HL
     return ft.returns ?? (sizeOf(ft.ret) === 1 ? "a" : "hl");
 }
 
@@ -65,6 +66,17 @@ const helperInfo: Record<string, { uses: number; defs: number; extra: number }> 
     __shr8: { uses: A | E, defs: A | E | FLAGS, extra: 100 },
     __scmp: { uses: HL | DE, defs: A | FLAGS, extra: 40 },
     __copy: { uses: HL | DE | BC, defs: A | BC | DE | HL | FLAGS, extra: 500 },
+    __mulw: { uses: HL | DE, defs: A | DE | HL | FLAGS, extra: 900 },
+    __mulsw: { uses: HL | DE, defs: A | DE | HL | FLAGS, extra: 1050 },
+};
+// 32-bit helpers: the address of the left operand in HL, that of the right one
+// in DE (or a word in DE, or a shift count in A). They keep BC.
+const longHelper: Record<string, { name: string; r?: "word" | "count"; extra: number }> = {
+    "+": { name: "__ladd", extra: 130 }, "-": { name: "__lsub", extra: 130 }, "&": { name: "__land", extra: 130 }, "|": { name: "__lor", extra: 130 }, "^": { name: "__lxor", extra: 130 },
+    "+w": { name: "__laddw", r: "word", extra: 60 }, "-w": { name: "__lsubw", r: "word", extra: 60 }, "++": { name: "__linc", extra: 20 }, "--": { name: "__ldec", extra: 40 },
+    "*": { name: "__lmul", extra: 2000 }, "/": { name: "__lsdiv", extra: 3000 }, "%": { name: "__lsmod", extra: 3000 }, "u/": { name: "__ludiv", extra: 2500 }, "u%": { name: "__lumod", extra: 2500 },
+    "<<": { name: "__lshl", r: "count", extra: 400 }, ">>": { name: "__lsar", r: "count", extra: 400 }, "u>>": { name: "__lshr", r: "count", extra: 400 },
+    neg: { name: "__lneg", extra: 110 }, not: { name: "__lnot", extra: 90 },
 };
 const helper = (name: string): Ins => ({ op: "call", to: name, pure: name !== "__copy", ...helperInfo[name] });
 const NOBC = ~BC;
@@ -189,7 +201,9 @@ export class Gen {
             case "inc": return this.inc(e, 1);
             case "rmw": return this.rmw(e);
             case "call": return [...this.call(e), ...this.result(e, 1)];
-            case "copy": case "divmod": return this.fail("a struct value is used");
+            case "lcmp": return [...this.two(e.l, e.r), this.longCall(e.signed ? "__lscmp" : "__lucmp", HL | DE, 80)];
+            case "sign": return [...this.high(e.e), ins("ral"), ins("sbb", "a")];
+            default: return this.fail("a struct value is used");
         }
     }
 
@@ -378,12 +392,13 @@ export class Gen {
             case "inc": return this.inc(e, 2);
             case "rmw": return this.fail("internal error: word rmw");
             case "call": return [...this.call(e), ...this.result(e, 2)];
-            case "copy": case "divmod": return this.fail("a struct value is used");
+            case "sign": return [...this.g8(e), mov("l", "a"), mov("h", "a")];
             case "bin": {
                 const list = this.wordBin(e);
                 if (fits8(e) && this.byteWise(e)) list.push([...this.g8(e), mov("l", "a"), mvi("h", 0)]);
                 return this.best(list);
             }
+            default: return this.fail("a struct value is used");
         }
     }
     private complement(): Frag {
@@ -463,7 +478,16 @@ export class Gen {
                 return [[...this.two(l, r), ...bytewise("sub", "sbb")]];
             case "&": case "|": case "^": {
                 const o = ALU[op];
-                if (k < 0) return [[...this.two(l, r, true), ...bytewise(o.reg)]];
+                if (k < 0) {
+                    // The high byte of a small operand is 0.
+                    if (fits8(r) || fits8(l)) {
+                        const [x, y] = fits8(r) ? [l, r] : [r, l];
+                        const low = [mov("a", "l"), ins(o.reg, "e"), mov("l", "a")];
+                        if (op !== "&") list.push([...this.two(x, y), ...low]);
+                    }
+                    list.push([...this.two(l, r, true), ...bytewise(o.reg)]);
+                    return list;
+                }
                 const one = (reg: string, v: number): Frag => {
                     if (op === "&" ? v === 255 : v === 0) return [];
                     if (op === "&" && v === 0) return [mvi(reg, 0)];
@@ -644,6 +668,8 @@ export class Gen {
             case "call": return this.call(e);
             case "copy": return this.copy(e);
             case "divmod": return this.divmod(e);
+            case "lop": return this.longOp(e);
+            case "lcall": return this.longResult(e);
             case "comma": return [...this.void(e.l), ...this.void(e.r)];
             case "cast": return this.void(e.e);
             case "sel": return this.select(e, (x) => this.void(x));
@@ -656,6 +682,26 @@ export class Gen {
         if (!hasEffects(e)) return [];
         if (e.k === "sym" || (e.k === "deref" && e.t.vol)) return size1(e) ? this.g8(e) : this.g16(e);
         return children(e).flatMap((x) => this.void(x));
+    }
+
+    private longCall(name: string, uses: number, extra: number): Ins {
+        return { op: "call", to: name, uses, defs: A | DE | HL | FLAGS, extra };
+    }
+    private longOp({ op, l, r }: Extract<Expr, { k: "lop" }>): Frag {
+        const { name, r: kind, extra } = longHelper[op];
+        if (!r) return [...this.g16(l), this.longCall(name, HL, extra)];
+        if (kind === "count") return [...this.shiftArgs(l, r), this.longCall(name, HL | A, extra)];
+        return [...this.two(l, r), this.longCall(name, HL | DE, extra)];
+    }
+    // Stores DE:HL in two word variables.
+    private longResult({ e, lo, hi }: Extract<Expr, { k: "lcall" }>): Frag {
+        if (e.k === "comma") return [...this.void(e.l), ...this.longResult({ k: "lcall", e: e.r, lo, hi, t: e.t })];
+        const put = (to: Expr): Frag => {
+            if (to.k !== "sym") return this.fail("internal error: long target");
+            return this.home(to) ? [mov("b", "h"), mov("c", "l")] : [{ op: "shld", mem: this.mem(to) }];
+        };
+        const code = e.k === "mulw" ? [...this.two(e.l, e.r, true), helper(e.signed ? "__mulsw" : "__mulw")] : e.k === "call" ? this.call(e) : this.fail("internal error: long value");
+        return [...code, ...put(lo), ins("xchg"), ...put(hi)];
     }
 
     // One division for both results.
@@ -841,7 +887,7 @@ export class Gen {
             return want === 1 ? get : [...get, ...this.extend(e)];
         }
         if (want === 1) return [mov("a", r.at(-1)!)];
-        return r === "hl" ? [] : r === "de" ? [ins("xchg")] : [mov("h", r[0]), mov("l", r[1])];
+        return r === "hl" || r === "dehl" ? [] : r === "de" ? [ins("xchg")] : [mov("h", r[0]), mov("l", r[1])];
     }
 
     private call(e: Extract<Expr, { k: "call" }>): Frag {
@@ -951,7 +997,7 @@ export class Gen {
         throw new RejectAlloc();
     }
     private changesBC(e: Expr): boolean {
-        return ((e.k === "assign" || e.k === "inc" || e.k === "rmw") && this.home(e.l) !== undefined) || (e.k === "divmod" && !!(this.home(e.q) ?? this.home(e.m))) || children(e).some((x) => this.changesBC(x));
+        return ((e.k === "assign" || e.k === "inc" || e.k === "rmw") && this.home(e.l) !== undefined) || (e.k === "divmod" && !!(this.home(e.q) ?? this.home(e.m))) || (e.k === "lcall" && !!(this.home(e.lo) ?? this.home(e.hi))) || children(e).some((x) => this.changesBC(x));
     }
 
     // ------------------------------------------------------------ statements
@@ -1062,6 +1108,7 @@ export class Gen {
     }
     private toResult(e: Expr, r: string): Frag {
         if (r === "cy") return [...this.g8(e), ins("rar")];
+        if (r === "dehl") return e.k === "pair" ? this.two(e.l, e.r) : this.fail("internal error: long result");
         return this.toReg(e, r);
     }
 
@@ -1241,8 +1288,11 @@ export class Gen {
         code.push(...this.stmt(def.body));
         const uses = this.retUses();
         if (fr) {
-            const keep = (uses & HL) !== 0;
-            code.push(label(this.exit), ...(keep ? [ins("xchg")] : []), lxi("h", fr.size), ins("dad", "sp"), ins("sphl"), ...(keep ? [ins("xchg")] : []));
+            const wide = this.ft.wide;
+            const keep = !wide && (uses & HL) !== 0;
+            const mem: Mem = { sym: "__lret", n: 0, size: 2 };
+            if (wide) code.push(label(this.exit), { op: "shld", mem }, lxi("h", fr.size), ins("dad", "sp"), ins("sphl"), { op: "lhld", mem });
+            else code.push(label(this.exit), ...(keep ? [ins("xchg")] : []), lxi("h", fr.size), ins("dad", "sp"), ins("sphl"), ...(keep ? [ins("xchg")] : []));
         }
         code.push({ op: "ret", uses });
         return code;

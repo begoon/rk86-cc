@@ -70,7 +70,7 @@ function compileFunction(prog: Program, info: FuncInfo, done: Map<Sym, FuncCode>
             if (s) heat.set(s, (heat.get(s) ?? 0) + (i.weight ?? 1));
         }
         const hot = def.locals
-            .filter((s) => !s.escaped && isScalar(s.t) && !s.t.vol && !(s.onStack && !s.param) && heat.has(s.asm))
+            .filter((s) => !s.escaped && isScalar(s.t) && sizeOf(s.t) <= 2 && !s.t.vol && !(s.onStack && !s.param) && heat.has(s.asm))
             .sort((x, y) => heat.get(y.asm)! - heat.get(x.asm)!)
             .slice(0, 8);
         const overlap = (a: Sym, b: Sym) => a.scope![0] < b.scope![1] && b.scope![0] < a.scope![1];

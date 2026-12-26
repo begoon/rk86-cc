@@ -10,13 +10,13 @@ TypeScript port of C8080, was not measured.)
 
 - **rk86-cc** makes faster and smaller code, follows C's arithmetic rules more
   closely, and gives direct access to registers and monitor calls.
-- **C8080** covers more of the language (`long`, variadic functions), has a much
+- **C8080** covers more of the language (variadic functions, structs by value), has a much
   larger library, runs on five machines, and has real games written with it.
 
 | choose | when the program needs |
 |---|---|
 | rk86-cc | speed or size on the RK86, recursion beside fast code, registers in C |
-| C8080 | 32-bit numbers, `sprintf`, `malloc`, another machine, existing C8080 code |
+| C8080 | `sprintf`, `malloc`, another machine, existing C8080 code |
 
 **Read the numbers with this in mind:** the author of rk86-cc also wrote these
 benchmarks and checks, and rk86-cc had been fuzzed heavily before.
@@ -45,7 +45,7 @@ is slow at addressing memory relative to SP. They differ in the rest:
 | | rk86-cc | C8080 |
 |---|---|---|
 | Arguments in registers | bytes in A, E, C; words in HL, DE, BC | only the last one: A, HL or DE+HL |
-| Result | A, HL | A, HL, DE+HL |
+| Result | A, HL, DE:HL | A, HL, DE+HL |
 | Locals in registers | B, C or BC, chosen by trial compilation | none seen in the kernels inspected |
 | Registers saved around a call | only those the callee changes | |
 | Recursion | found automatically; only live variables are saved | needs `__stack` functions, in practice `-S` for the whole program |
@@ -77,6 +77,9 @@ matched the host's C compiler.
 
 | kernel | rk86-cc, T-states | bytes | C8080, T-states | bytes | C8080 time / ours |
 |---|--:|--:|--:|--:|--:|
+| long_sum | 232275 | 521 | 987727 | 614 | 4.25x |
+| long_digits | 96861 | 671 | 307199 | 468 | 3.17x |
+| long_hash | 142275 | 390 | 413129 | 498 | 2.90x |
 | divide_digits | 79060 | 251 | 223369 | 343 | 2.83x |
 | divide_plain | 57473 | 253 | 112343 | 343 | 1.95x |
 | crc16 | 72910 | 231 | 141198 | 337 | 1.94x |
@@ -87,8 +90,12 @@ matched the host's C compiler.
 | life | 1230559 | 641 | 1523262 | 914 | 1.24x |
 | screen_fill | 789839 | 245 | 974305 | 319 | 1.23x |
 | sieve | 919233 | 232 | 1115558 | 307 | 1.21x |
-| switch_vm | 56294 | 277 | 65953 | 386 | 1.17x |
+| switch_vm | 55344 | 273 | 65953 | 386 | 1.19x |
 | structs | 123119 | 347 | 135887 | 448 | 1.10x |
+
+The `long_` kernels use 32-bit numbers: sums and squares of ints, decimal
+digits, and an FNV hash. `long_digits` is the one kernel where our program is
+larger: the 32-bit division is written for speed and adds the 16-bit one.
 
 An empty program is 106 bytes with rk86-cc and 175 with C8080, which also
 clears memory and sets up a heap.
@@ -119,7 +126,6 @@ Checked by compiling and running small programs (`bench/features.ts`).
 
 | feature | rk86-cc | C8080 | C8080 `-S` |
 |---|---|---|---|
-| `long`, 32 bits | no | **yes** | **yes** |
 | variadic function definitions | no | **yes** | **yes** |
 | `printf` with a computed format, `sprintf` | no | **yes** | **yes** |
 | `malloc` | no | **yes** | **yes** |
@@ -134,7 +140,7 @@ Checked by compiling and running small programs (`bench/features.ts`).
 | `long long`, `float` | no | declared, arithmetic fails | same |
 | bit-fields, compound literals, `_Static_assert` | no | no | no |
 
-Both handle struct assignment, unions, 2-D arrays, static locals, `goto`,
+Both handle 32-bit `long` with `%ld`, struct assignment, unions, 2-D arrays, static locals, `goto`,
 `for` declarations, `inline`, enums, typedefs, `volatile`, and macros with `#`
 and `##`. Plain `char` is unsigned in both.
 
@@ -148,6 +154,16 @@ It computes the answers itself. Out of 5760 statements:
 |---|--:|--:|--:|
 | rk86-cc | 5760 | 0 | 0 |
 | C8080 | 5558 (96.5%) | 130 | 72 |
+
+With 32-bit variables added (`conformance.ts 2 240 7 long`), 2880 statements:
+
+| | right | wrong | did not compile |
+|---|--:|--:|--:|
+| rk86-cc | 2880 | 0 | 0 |
+| C8080 | 2260 (78.5%) | 81 | 539 |
+
+Most of the 539 share one cause: `-x`, `~x` or `!x` converted to 32 bits, as in
+`uint32_t r = !x;`, stops C8080 with an internal error. This is not in the report below.
 
 What goes wrong in C8080, with examples to reproduce it:
 
@@ -164,9 +180,11 @@ They were reported to the author on 26 December 2026 as
 local array initializers, and function names that match Z80 registers (`hx`).
 
 rk86-cc's own record: its fuzzer (`test/fuzz.ts`) found about ten
-miscompilations during development, all fixed. The latest run, after the
-division work, compared 1100 random programs with the host compiler and found
-no difference. Fuzzing covers what the generator writes, not all of C.
+miscompilations during development, all fixed. The latest runs, after 32-bit
+`long` was added, compared 3700 random programs with the host compiler and found
+no difference. Fuzzing covers what the generator writes, not all of C: a stale
+value read after a struct assignment was found by hand, and only then did the
+fuzzer learn to write struct assignments.
 
 ## In practice
 
@@ -195,7 +213,6 @@ C8080_FLAGS=-A/path/to/c8080/include/sjasmplus.macos just compare /path/to/c8080
 
 ## What rk86-cc could take next
 
-1. 32-bit `long`.
-2. Variadic functions, `sprintf`, and `printf` with a computed format.
-3. Passing structs by value.
-4. One division for `/` and `%` on signed values.
+1. Variadic functions, `sprintf`, and `printf` with a computed format.
+2. Passing structs by value.
+3. One division for `/` and `%` on signed values and on longs.

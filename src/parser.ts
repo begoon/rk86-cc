@@ -1,6 +1,6 @@
 // Recursive-descent C parser. Produces typed, folded trees (see ast.ts).
 import {
-    BOOL, I8, INT, U8, UINT, VOID, binary, cmp, conv, isScalar, isSigned, lnot, num, ptr, range as rangeOf, sizeOf, typeName, wrap, type BinOp, type CType,
+    BOOL, I8, INT, LONG, U8, UINT, ULONG, VOID, binary, cmp, conv, isLong, isScalar, isSigned, lnot, num, ptr, range as rangeOf, sizeOf, typeName, wrap, type BinOp, type CType,
     type CmpOp, type DataItem, type Expr, type Field, type FuncDef, type FuncType, type Param, type Stmt, type Sym,
 } from "./ast.ts";
 import { BC, placeMask } from "./ins.ts";
@@ -178,10 +178,11 @@ export class Parser {
             if (base) this.fail("conflicting types", start);
             const has = (w: string) => words.includes(w);
             if (has("float") || has("double")) this.fail("floating point is not supported", start);
-            if (has("long")) this.fail("long is not supported: integers have at most 16 bits", start);
+            if (words.filter((w) => w === "long").length > 1) this.fail("long long is not supported", start);
             if (has("void")) base = VOID;
             else if (has("_Bool")) base = BOOL;
             else if (has("char")) base = has("signed") ? I8 : U8;
+            else if (has("long")) base = has("unsigned") ? ULONG : LONG;
             else base = has("unsigned") ? UINT : INT;
         }
         if (!base) {
@@ -335,6 +336,7 @@ export class Parser {
         };
         let t = parse()(base);
         const attrs = this.attributes();
+        if (t.k === "func" && isLong(t.ret) && attrs.returns) this.fail("a long is always returned in DE:HL");
         if (t.k === "func" && (attrs.at !== undefined || attrs.clobbers !== undefined || attrs.returns)) t = { ...t, at: attrs.at, clobbers: attrs.clobbers, returns: attrs.returns };
         return { name, t, at, attrs };
     }
@@ -373,6 +375,7 @@ export class Parser {
             const t = this.decay(d.t);
             if (t.k === "struct") this.fail("structs cannot be passed by value: pass a pointer instead", d.at);
             if (t.k === "void") this.fail("a parameter cannot be void", d.at);
+            if (isLong(t) && d.attrs.reg) this.fail("a long does not fit in one register pair", d.at);
             params.push({ name: d.name || undefined, t, reg: d.attrs.reg });
         } while (this.accept(","));
         this.expect(")");
@@ -487,7 +490,7 @@ export class Parser {
             if (s.at !== undefined) this.fail(`${d.name} has a fixed address and cannot be initialized`, d.at);
             if (s.init) this.fail(`${d.name} is already initialized`, d.at);
             const init: DataItem[] = [];
-            const n = this.initializer(s.t, (off, t, e, at) => init.push(this.dataItem(off, t, e, at)));
+            const n = this.initializer(s.t, (off, t, e, at) => init.push(...this.dataItem(off, t, e, at)));
             if (s.t.k === "arr" && s.t.n < 0) s.t = { ...s.t, n };
             s.init = init;
             s.defined = true;
@@ -496,16 +499,17 @@ export class Parser {
         return s;
     }
 
-    private dataItem(off: number, t: CType, e: Expr, at: Tok): DataItem {
+    private dataItem(off: number, t: CType, e: Expr, at: Tok): DataItem[] {
         const x = conv(e, t);
         const size = sizeOf(t) as 1 | 2;
-        if (x.k === "num") return { off, size, n: x.v };
+        if (x.k === "num" && isLong(t)) return [{ off, size: 2, n: x.v & 0xffff }, { off: off + 2, size: 2, n: (x.v >>> 16) & 0xffff }];
+        if (x.k === "num") return [{ off, size, n: x.v }];
         let a: Expr = x;
         while (a.k === "cast") a = a.e;
         if (a.k === "addr" && size === 2) {
             if (a.s.local) this.fail("the address of a local variable is not a constant", at);
             if (a.s.kind === "func") a.s.addressTaken = true;
-            return a.s.at !== undefined ? { off, size, n: a.s.at + a.off } : { off, size, n: a.off, sym: a.s };
+            return [a.s.at !== undefined ? { off, size, n: a.s.at + a.off } : { off, size, n: a.off, sym: a.s }];
         }
         return this.fail("the initializer is not a constant", at);
     }
@@ -648,7 +652,7 @@ export class Parser {
             const rest: Stmt[] = [];
             const n = this.initializer(s.t, (off, t, e, at) => {
                 const x = conv(e, t);
-                if (x.k === "num" || (x.k === "addr" && !x.s.local)) image.push(this.dataItem(off, t, x, at));
+                if (x.k === "num" || (x.k === "addr" && !x.s.local)) image.push(...this.dataItem(off, t, x, at));
                 else rest.push({ k: "expr", e: { k: "assign", t, l: { k: "sym", s, off, t }, r: x } });
             });
             if (s.t.k === "arr" && s.t.n < 0) s.t = { ...s.t, n };
@@ -897,10 +901,17 @@ export class Parser {
         if (e.t.k !== "int") this.fail(`an integer is needed here, not ${typeName(e.t)}`);
         return e.t.size === 1 ? conv(e, INT) : e;
     }
+    // How far to shift.
+    private count(e: Expr): Expr {
+        e = this.promote(e);
+        return isLong(e.t) ? conv(e, UINT) : e;
+    }
     private common(l: Expr, r: Expr): [Expr, Expr, CType] {
         l = this.promote(l);
         r = this.promote(r);
-        const t = isSigned(l.t) && isSigned(r.t) ? INT : UINT;
+        const long = isLong(l.t) || isLong(r.t);
+        // an unsigned int fits in a long, an unsigned long does not
+        const t = long ? ([l, r].some((x) => isLong(x.t) && !isSigned(x.t)) ? ULONG : LONG) : isSigned(l.t) && isSigned(r.t) ? INT : UINT;
         return [conv(l, t), conv(r, t), t];
     }
     private isLvalue(e: Expr) {
@@ -949,7 +960,7 @@ export class Parser {
             return { k: "rmw", op, l, r: scaled, ct: UINT, t: l.t };
         }
         const shift = op === "<<" || op === ">>";
-        const [, b, ct] = shift ? [l, this.promote(r), this.promote(l).t] : this.common(l, r);
+        const [, b, ct] = shift ? [l, this.count(r), this.promote(l).t] : this.common(l, r);
         if ((op === "+" || op === "-") && b.k === "num" && !(l.t.k === "int" && l.t.bool)) return { k: "inc", l, d: op === "+" ? b.v : -b.v, post: false, t: l.t };
         return { k: "rmw", op, l, r: b, ct, t: l.t };
     }
@@ -1019,7 +1030,7 @@ export class Parser {
         if (l.t.k !== "int" || r.t.k !== "int") this.fail(`bad operands of ${op}: ${typeName(l.t)} and ${typeName(r.t)}`, at);
         if (op === "<<" || op === ">>") {
             l = this.promote(l);
-            return binary(op, l, this.promote(r), l.t);
+            return binary(op, l, this.count(r), l.t);
         }
         const [a, b, t] = this.common(l, r);
         if ((op === "/" || op === "%") && b.k === "num" && b.v === 0) this.fail("division by zero", at);
@@ -1177,9 +1188,9 @@ export class Parser {
             if (c === 10) run.push(13, 10);
             else if (c !== 37) run.push(c);
             else {
-                const m = /^(-?)(0?)(\d*)([a-zA-Z%])/.exec(String.fromCharCode(...text.slice(n + 1, n + 12))) ?? this.fail("bad printf format", at);
+                const m = /^(-?)(0?)(\d*)(l?)([a-zA-Z%])/.exec(String.fromCharCode(...text.slice(n + 1, n + 12))) ?? this.fail("bad printf format", at);
                 n += m[0].length;
-                if (m[4] === "%") {
+                if (m[5] === "%") {
                     run.push(37);
                     continue;
                 }
@@ -1188,13 +1199,20 @@ export class Parser {
                 const pad = num(m[2] ? 48 : 32, U8);
                 const w = num(width, U8);
                 if (m[1]) this.fail("printf does not support left alignment", at);
-                const kind = m[4].toLowerCase();
+                const kind = m[5].toLowerCase();
                 if ("di".includes(kind) || "ux".includes(kind)) {
-                    if (a.t.k !== "int" && a.t.k !== "ptr") this.fail(`%${m[4]} needs an integer`, at);
+                    if (a.t.k !== "int" && a.t.k !== "ptr") this.fail(`%${m[5]} needs an integer`, at);
                 }
                 const i = a.t.k === "int" ? this.promote(a) : a;
                 const signed = "di".includes(kind);
-                if ("diu".includes(kind)) {
+                if (isLong(i.t) && !m[4] && i.k !== "num" && "dixu".includes(kind)) this.warn(`%${m[5]} prints only the low 16 bits of a long: use %l${m[5]}`, at);
+                if (m[4]) {
+                    if (!"dixu".includes(kind)) this.fail(`printf does not support %l${m[5]}`, at);
+                    flush();
+                    if (kind === "x") emit("__pf_hexl", conv(i, ULONG), w, pad);
+                    else if (signed && !(isSigned(i.t) && rangeOf(i)[0] >= 0)) emit("__pf_long", conv(i, LONG), w, pad);
+                    else emit("__pf_ulong", conv(i, ULONG), w, pad, num(0, U8));
+                } else if ("diu".includes(kind)) {
                     flush();
                     const nonneg = signed && isSigned(i.t) && rangeOf(i)[0] >= 0;
                     if (signed && !nonneg) width ? emit("__pf_intw", conv(i, INT), w, pad) : emit("__pf_int", conv(i, INT));
@@ -1216,7 +1234,7 @@ export class Parser {
                     if (a.t.k !== "ptr") this.fail("%s needs a string", at);
                     flush();
                     width ? emit("__pf_strw", a, w) : emit("__pf_str", a);
-                } else this.fail(`printf does not support %${m[4]}`, at);
+                } else this.fail(`printf does not support %${m[5]}`, at);
             }
         }
         flush();
@@ -1229,7 +1247,7 @@ export class Parser {
         const t = this.tok;
         if (t.k === "num") {
             this.p++;
-            return num(t.v!, t.uns ? UINT : INT);
+            return num(t.v!, t.long ? (t.uns ? ULONG : LONG) : t.uns ? UINT : INT);
         }
         if (t.k === "chr") {
             this.p++;
