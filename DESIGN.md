@@ -35,11 +35,16 @@ something there and the callee really changes them.
 
 So `int add(int a, int b) { return a + b; }` is `dad d / ret`.
 
-A struct argument travels as its address, a word like any pointer. The
+A struct or union of one or two bytes travels as a `char` or an `int`, in a
+register like any other, and is returned in A or HL; the callee stores an
+argument in its own variable on entry. So `struct W f(struct W)` is called
+like `unsigned f(unsigned)`.
+
+A larger struct argument travels as its address, a word like any pointer. The
 callee copies it into its own variable on entry, unless it only reads it and
 nothing it does can change the original: it writes only its own variables and
 calls only functions that do the same. Then it reads the caller's struct in
-place. A struct result is written through a hidden pointer that the caller
+place. A larger struct result is written through a hidden pointer that the caller
 passes as the first argument, so `struct P f(int)` is called like
 `void f(struct P *, int)`. The caller passes its own variable when the callee
 cannot see it, and a temporary otherwise, as in `x = f(x)` or for a global;
@@ -141,6 +146,6 @@ which the host's C compiler also builds with the stand-in `test/host/rk86.h`,
 and the two must print the same, down to fingerprints of the screen.
 
 `test/fuzz.ts` writes random programs (those with odd seeds use longs), with functions
-that take and return structs, compiles each with this compiler and
+that take and return structs (half of them of one or two bytes), compiles each with this compiler and
 with the host's C compiler, and compares what they print. Run it after any
 change to `codegen.ts`, `optimizer.ts`, `lower.ts` or `long.ts`.

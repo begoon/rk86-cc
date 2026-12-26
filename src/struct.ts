@@ -1,12 +1,15 @@
 // Structs by value. The code generator copies structs only as blocks between
 // addresses ("copy"), so this pass rewrites them before long.ts:
-//   - a struct argument travels as its address, and the callee copies it into
-//     its own variable on entry, unless it only reads it and nothing it does
-//     can change the original;
-//   - a struct result is written through a hidden pointer, the first argument;
+//   - a struct of one or two bytes travels as a byte or a word, in registers
+//     like any other, and the callee stores it in its own variable on entry;
+//   - a larger struct argument travels as its address, and the callee copies
+//     it into its own variable on entry, unless it only reads it and nothing
+//     it does can change the original;
+//   - a larger struct result is written through a hidden pointer, the first
+//     argument;
 //   - assignments become block copies, through a temporary only where the
 //     destination might be seen by the code that computes the value.
-import { UINT, VOID, binary, children, conv, hasEffects, mapChildren, mapStmt, num, ptr, sizeOf, walkExpr, walkStmt, type CType, type Expr, type FuncDef, type FuncType, type Stmt, type Sym } from "./ast.ts";
+import { U8, UINT, VOID, binary, children, conv, hasEffects, mapChildren, mapStmt, num, ptr, sizeOf, walkExpr, walkStmt, type CType, type Expr, type FuncDef, type FuncType, type Stmt, type Sym } from "./ast.ts";
 import type { Unit } from "./parser.ts";
 
 type Kind<K extends Expr["k"]> = Extract<Expr, { k: K }>;
@@ -17,6 +20,12 @@ interface Place {
 }
 
 const isStruct = (t: CType) => t.k === "struct";
+// A struct that fits a register: passed and returned as its bytes.
+const small = (t: CType) => isStruct(t) && sizeOf(t) <= 2;
+const bitsOf = (t: CType): CType => {
+    const w = sizeOf(t) === 1 ? U8 : UINT;
+    return t.vol ? { ...w, vol: true } : w;
+};
 const hasStruct = (e: Expr): boolean => isStruct(e.t) || (e.k === "call" && isStruct(e.ft.ret)) || children(e).some(hasStruct);
 const nothing: Expr = { k: "cast", t: VOID, e: num(0) };
 const seq = (list: Expr[]): Expr => (list.length ? list.reduceRight((r, l) => ({ k: "comma", l, r, t: r.t })) : nothing);
@@ -29,10 +38,12 @@ const mentions = (e: Expr, s: Sym) => {
 
 // How a function with structs in its type is really called.
 export function byAddress(ft: FuncType): FuncType {
-    const ret = isStruct(ft.ret);
-    if (!ret && !ft.params.some((p) => isStruct(p.t))) return ft;
-    const params = ft.params.map((p) => (isStruct(p.t) ? { ...p, t: ptr(p.t) } : p));
-    return { ...ft, params: ret ? [{ t: ptr(ft.ret) }, ...params] : params, ...(ret ? { ret: VOID, returns: undefined } : {}) };
+    if (!isStruct(ft.ret) && !ft.params.some((p) => isStruct(p.t))) return ft;
+    const hidden = isStruct(ft.ret) && !small(ft.ret);
+    const params = ft.params.map((p) => (!isStruct(p.t) ? p : { ...p, t: small(p.t) ? bitsOf(p.t) : ptr(p.t) }));
+    if (!isStruct(ft.ret)) return { ...ft, params };
+    if (!hidden) return { ...ft, params, ret: bitsOf(ft.ret), returns: undefined };
+    return { ...ft, params: [{ t: ptr(ft.ret) }, ...params], ret: VOID, returns: undefined };
 }
 
 // The hidden result pointers: writing through one changes only a place
@@ -146,6 +157,7 @@ class Structs {
             case "sym": return this.copy(dst, this.address(e));
             case "deref": return this.copy(dst, this.value(e.p));
             case "call": {
+                if (small(e.t)) return [{ k: "assign", t: bitsOf(e.t), l: { ...dst, t: bitsOf(e.t) }, r: this.call(e) }];
                 if (this.direct(dst, e)) return [this.call(e, this.address(dst))];
                 const t = this.temp(e.t);
                 return [this.call(e, this.address(t)), ...this.copy(dst, this.address(t))];
@@ -196,15 +208,40 @@ class Structs {
         return { pre: this.store(t, e), p: this.address(t) };
     }
 
+    // The bytes of the small struct e, as a byte or a word.
+    private bits(e: Expr): { pre: Expr[]; e: Expr } {
+        const t = bitsOf(e.t);
+        switch (e.k) {
+            case "sym": return { pre: [], e: { ...e, t } };
+            case "deref": return { pre: [], e: { ...e, p: this.value(e.p), t } };
+            case "call": return { pre: [], e: this.call(e) };
+            case "comma": {
+                const r = this.bits(e.r);
+                return { pre: [...this.effects(e.l), ...r.pre], e: r.e };
+            }
+            case "assign": {
+                const { pre, at } = this.assign(e);
+                return { pre, e: { ...at, t } };
+            }
+        }
+        const v = this.temp(e.t);
+        return { pre: this.store(v, e), e: { ...v, t } };
+    }
+
     private call(e: Kind<"call">, dst?: Expr): Expr {
         const pre: Expr[] = [];
         const args = e.args.map((a) => {
             if (!isStruct(a.t)) return this.value(a);
+            if (small(a.t)) {
+                const x = this.bits(a);
+                pre.push(...x.pre);
+                return x.e;
+            }
             const x = this.addressOf(a);
             pre.push(...x.pre);
             return x.p;
         });
-        if (isStruct(e.ft.ret)) args.unshift(dst ?? this.address(this.temp(e.t)));
+        if (isStruct(e.ft.ret) && !small(e.ft.ret)) args.unshift(dst ?? this.address(this.temp(e.t)));
         const ft = byAddress(e.ft);
         return after(pre, { ...e, ft, p: e.p && this.value(e.p), args, t: ft.ret });
     }
@@ -255,6 +292,10 @@ class Structs {
             case "return": {
                 if (!s.e) return s;
                 if (!isStruct(s.e.t)) return { ...s, e: this.value(s.e) };
+                if (small(s.e.t)) {
+                    const { pre, e } = this.bits(s.e);
+                    return { k: "block", list: [...pre.map((x): Stmt => ({ k: "expr", e: x })), { k: "return", e }] };
+                }
                 const at: Lvalue = { k: "deref", p: { k: "sym", s: this.ret!, off: 0, t: this.ret!.t }, t: s.e.t };
                 return { k: "block", list: [...this.store(at, s.e).map((e): Stmt => ({ k: "expr", e })), { k: "return" }] };
             }
@@ -270,7 +311,7 @@ export function lowerStructs(def: FuncDef, unit: Unit, newTemp: (t: CType) => Sy
     walkStmt(def.body, (e) => void (found ||= hasStruct(e)));
     if (!found) return;
     let ret: Sym | undefined;
-    if (isStruct(ft.ret)) {
+    if (isStruct(ft.ret) && !small(ft.ret)) {
         ret = { name: "", asm: unit.asmName(`_${def.sym.name}__ret`), kind: "var", t: ptr(ft.ret), local: true, param: true, scope: [0, Infinity] };
         results.add(ret);
         def.locals.push(ret);
@@ -284,6 +325,17 @@ export function lowerStructs(def: FuncDef, unit: Unit, newTemp: (t: CType) => Sy
     for (const s of def.params) {
         if (!isStruct(s.t)) {
             params.push(s);
+            continue;
+        }
+        if (small(s.t)) {
+            // the bytes come in a register; the struct lives in memory, as
+            // fields are read at offsets that a register variable lacks
+            const t = bitsOf(s.t);
+            const p: Sym = { name: s.name, asm: unit.asmName(`${s.asm}_w`), kind: "var", t, local: true, param: true, scope: s.scope };
+            params.push(p);
+            def.locals.push(p);
+            s.param = false;
+            prologue.push({ k: "expr", e: { k: "assign", t, l: { k: "sym", s, off: 0, t }, r: { k: "sym", s: p, off: 0, t } } });
             continue;
         }
         const p: Sym = { name: s.name, asm: unit.asmName(`${s.asm}_p`), kind: "var", t: ptr(s.t), local: true, param: true, scope: s.scope };

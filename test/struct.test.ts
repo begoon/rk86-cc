@@ -57,6 +57,34 @@ describe("code for structs by value", () => {
     test("a result passes straight through", () => expect(code(asm("struct P twice(struct P p) { return make(p.x * 2, p.y); }", "show(twice(make(1, 2)));"), "twice")).toMatch(/jmp\s+_make/));
 });
 
+// Structs of one or two bytes travel in registers, like a char or an int.
+const C = `struct B { char v; }; struct W { char lo, hi; }; struct I { int v; };
+struct B b(int v) { struct B r; r.v = v; return r; }
+struct W w(int lo, int hi) { struct W r; r.lo = lo; r.hi = hi; return r; }`;
+const small = (declarations: string, body: string) => output(`${C}\n${declarations}\nint main() { ${body} return 0; }`);
+
+describe("small structs in registers", () => {
+    test("arguments and results", () =>
+        expect(small("int sum(struct W x) { return x.lo + x.hi; } struct W swap(struct W x) { char t = x.lo; x.lo = x.hi; x.hi = t; return x; } int get(struct B x) { return x.v; }", 'struct W a = w(1, 2); a = swap(a); printf("%d %d %d %d", a.lo, a.hi, sum(swap(w(3, 4))), get(b(7)));')).toBe("2 1 7 7"));
+    test("a field of a result and a chain", () =>
+        expect(small("struct I inc(struct I x) { x.v++; return x; }", 'struct I i; i.v = 41; printf("%d %d %d", b(5).v, w(1, 9).hi, inc(inc(i)).v);')).toBe("5 9 43"));
+    test("the callee changes its own copy", () => expect(small("struct W g = { 1, 2 }; int f(struct W x) { x.lo = 50; g.hi = 60; return x.lo + x.hi; }", 'printf("%d %d %d", f(g), g.lo, g.hi);')).toBe("52 1 60"));
+    test("mixed with other arguments", () =>
+        expect(small("struct Q { int x, y; }; long f(char c, struct W x, long l, struct B y, struct Q q) { return c + x.hi + l + y.v + q.y; }", 'struct Q q = { 0, 4 }; printf("%ld", f(1, w(0, 2), 100000, b(3), q));')).toBe("100010"));
+    test("a call through a pointer", () =>
+        expect(small("struct W mix(struct B a, struct W x) { x.lo += a.v; return x; } struct W (*fp)(struct B, struct W) = mix;", 'printf("%d", fp(b(3), fp(b(4), w(1, 0))).lo);')).toBe("8"));
+    test("results through pointers, arrays, ?: and assignments", () =>
+        expect(small("struct W g[3]; struct W pick(int c, struct W x, struct W y) { return c ? x : y; }", 'struct W *p = g, h; p[1] = w(5, 6); *p = pick(0, g[1], w(7, 8)); h = g[2] = pick(1, g[1], g[0]); printf("%d %d %d %d %d", g[0].lo, g[1].hi, g[2].lo, h.hi, (h = w(9, 9)).lo);')).toBe("7 6 5 6 9"));
+    test("a union, an array inside and a volatile destination", () =>
+        expect(small("union U { int w; char b[2]; }; struct A { char s[2]; }; union U lo(union U u) { u.b[1] = 0; return u; } struct A rev(struct A a) { char t = a.s[0]; a.s[0] = a.s[1]; a.s[1] = t; return a; } volatile struct A va;", 'union U u; struct A a; u.w = 0x1234; a.s[0] = 120; a.s[1] = 121; va = rev(a); printf("%x %c%c %c", lo(u).w, rev(a).s[0], rev(rev(a)).s[0], va.s[0]);')).toBe("34 yx y"));
+    test("recursion", () => expect(small("struct I fib(int n) { struct I r; if (n < 2) { r.v = n; return r; } r.v = fib(n - 1).v + fib(n - 2).v; return r; }", 'printf("%d", fib(15).v);')).toBe("610"));
+    test("no hidden pointer or block copy", () => {
+        const text = build(`${C}\nint sum(struct W x) { return x.lo + x.hi; }\nint main() { return sum(w(1, 2)); }`).asm;
+        expect(code(text, "w")).not.toMatch(/__ret|__copy/);
+        expect(code(text, "main")).not.toMatch(/__copy|ldax\s+d/);
+    });
+});
+
 describe("initializers", () => {
     test("a struct member takes a struct value, or its fields without braces", () =>
         expect(output("struct P { char x, y; }; struct M { struct P at; int k; }; struct N { struct M m; char s[3]; struct P q; }; struct P mk(char x, char y) { struct P p = { x, y }; return p; } struct P g = { 5, 6 }; int main() { struct P a = { 1, 2 }; struct M m = { mk(3, 4), 7 }, m2 = { a, 8 }, m3 = { 9, 10, 11 }; struct N n = { m, \"AB\", g }, n2 = { 1, 2, 3, 'C', 'D', 0, 4, 5 }; printf(\"%d %d %d|%d %d %d|%d %d %d|%d %d %d %s %d %d|%d %d %d %s %d %d\", m.at.x, m.at.y, m.k, m2.at.x, m2.at.y, m2.k, m3.at.x, m3.at.y, m3.k, n.m.at.x, n.m.at.y, n.m.k, n.s, n.q.x, n.q.y, n2.m.at.x, n2.m.at.y, n2.m.k, n2.s, n2.q.x, n2.q.y); return 0; }")).toBe(

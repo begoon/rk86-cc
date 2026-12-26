@@ -41,8 +41,18 @@ function generate(seed: number, wide: boolean): { rk: string; host: string } {
     interface SF { name: string; ret: T | "struct"; x: T; rec: boolean; pure: boolean; viaPtr: boolean }
     const sfuncs: SF[] = [];
     let structs: string[] = []; // struct S variables of the function being generated
-    const fields = (wide ? ["a", "b", "c", "d", "e"] : ["a", "b", "c", "d"]) as ("a" | "b" | "c" | "d" | "e")[];
-    const fieldType = { a: "char", b: "int", c: "signed char", d: "unsigned", e: "long" } as const;
+    // struct S: the full one, or half the time one of one or two bytes,
+    // which travels in registers. Every shape has a field b.
+    type Field = "a" | "b" | "c" | "d" | "e";
+    const shapes: [Field, T][][] = [
+        [["b", "signed char"]],
+        [["b", "int"]],
+        [["a", "char"], ["b", "signed char"]],
+    ];
+    const full: [Field, T][] = [["a", "char"], ["b", "int"], ["c", "signed char"], ["d", "unsigned"], ...(wide ? [["e", "long"] as [Field, T]] : [])];
+    const shape = rnd(2) ? full : pick(shapes);
+    const fields = shape.map(([m]) => m);
+    const fieldType = Object.fromEntries(shape) as Record<Field, T>;
 
     const constant = (): E => {
         if (wide && rnd(4) === 0) {
@@ -76,8 +86,8 @@ function generate(seed: number, wide: boolean): { rk: string; host: string } {
             return n ? { rk: `${p.name}[${n}]`, host: `${p.name}[${n}]`, t: p.t } : { rk: `(*${p.name})`, host: `(*${p.name})`, t: p.t };
         }
         if (k === 3 && !own) {
-            const f = pick(wide ? (["a", "b", "c", "d", "e", "e"] as const) : (["a", "b", "c", "d"] as const));
-            const t = ({ a: "char", b: "int", c: "signed char", d: "unsigned", e: "long" } as const)[f];
+            const f = pick(fields.includes("e") ? [...fields, "e" as const] : fields);
+            const t = fieldType[f];
             const s = pick(["gs", "gp->", "sa"]);
             if (s === "sa") {
                 const i = index(4, d);
@@ -429,7 +439,7 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
 #define P(x) printf("%u ", (unsigned)(u16)(x))
 `;
     rk += `#include <stdio.h>\n#define P(x) printf("%u ", (unsigned)(x))\n#define L(x) printf("%ld ", (long)(x))\n`;
-    both(`struct S { char a; int b; signed char c; unsigned d; ${wide ? "long e; " : ""}};`, `struct S { u8 a; i16 b; i8 c; u16 d; ${wide ? "i32 e; " : ""}};`);
+    both(`struct S { ${shape.map(([m, t]) => `${t} ${m}; `).join("")}};`, `struct S { ${shape.map(([m, t]) => `${H[t]} ${m}; `).join("")}};`);
     const print = (t: T) => (isLong(t) ? "L" : "P");
     both("struct S gs, sa[4], *gp = &sa[1];");
     decl("", "unsigned", "g_sum;");
@@ -579,9 +589,8 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
     for (let k = 0; k < 7; k++) stmt(3, "  ");
     for (const v of [...scope, ...globals]) both(`  ${print(v.t)}(${v.name});`);
     for (const m of fields) both(`  ${print(fieldType[m])}(ms.${m});`);
-    if (wide) both("  { int k; L(gs.e); for (k = 0; k < 4; k++) L(sa[k].e); }");
-    both("  P(g_sum); P(gs.a); P(gs.b); P(gs.c); P(gs.d);");
-    both("  { int k; for (k = 0; k < 4; k++) { P(sa[k].a); P(sa[k].b); P(sa[k].c); P(sa[k].d); } }");
+    both(`  P(g_sum); ${fields.map((m) => `${print(fieldType[m])}(gs.${m});`).join(" ")}`);
+    both(`  { int k; for (k = 0; k < 4; k++) { ${fields.map((m) => `${print(fieldType[m])}(sa[k].${m});`).join(" ")} } }`);
     for (const a of arrays) both(`  { int k; for (k = 0; k < ${a.n}; k++) ${print(a.t)}(${a.name}[k]); }`);
     for (let k = 0; k < 3; k++) {
         const [f, h]: [string[], string[]] = [[], []];
