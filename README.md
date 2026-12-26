@@ -80,6 +80,14 @@ Headers: `rk86.h` (monitor, screen, keyboard, sound), `stdio.h`, `stdarg.h`,
 `stdlib.h`, `string.h`, `stdint.h`, `stddef.h`, `stdbool.h`. Functions that
 are not used take no space.
 
+`malloc`, `calloc`, `realloc` and `free` take memory from the end of the
+program's variables up to 256 bytes below the stack pointer;
+`#define MALLOC_RESERVE n` before `#include <stdlib.h>` changes the reserve.
+Freed blocks merge with their neighbours. `stdlib.h` also has `atoi`, `atol`,
+`strtol` (which wraps around instead of stopping at `LONG_MAX`), `qsort`,
+`rand`; `string.h` has the `mem` and `str` functions, `strncpy`, `strncmp`,
+`strrchr`, `strstr` and `memchr` among them.
+
 ## Close to the machine
 
 Monitor calls are ordinary declarations, so there are no wrappers:

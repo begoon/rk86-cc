@@ -103,6 +103,15 @@ code generator still knows only bytes and words.
 - A long whose address no helper needs is split into two word variables, which
   can live in registers.
 
+## The heap
+
+The variables end at `__heap`, which the compiler defines after the static
+frames, and `malloc` (in `stdlib.h`, C apart from that one address) hands out
+memory from there up to `MALLOC_RESERVE` bytes below the current SP. A block
+starts with its size; free blocks form a list in address order, merge with
+their neighbours on `free`, and one that reaches the top of the heap gives its
+memory back, so the stack can use it again.
+
 ## Writing fast code
 
 - Use `char` wherever a value fits, and `unsigned` rather than `int`:
@@ -125,7 +134,8 @@ stubs deliberately destroy every register they are allowed to.
 
 `test/variadic.test.ts` covers variable arguments and formatted output.
 `test/long.test.ts` checks every 32-bit operator against exact arithmetic.
-`test/struct.test.ts` covers structs passed and returned by value.
+`test/struct.test.ts` covers structs passed and returned by value,
+`test/library.test.ts` the heap, string, number and sorting functions.
 
 `test/fuzz.ts` writes random programs (those with odd seeds use longs), with functions
 that take and return structs, compiles each with this compiler and

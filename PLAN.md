@@ -10,9 +10,9 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 - `_Static_assert` (also `static_assert`) and compound literals.
 - Bit-fields: only if a real program needs them.
 
-## 3. Library
-- `malloc`, `free`, `calloc`, `realloc`: a first-fit free list with merging, from the end of the program's variables up to a stack reserve; linked only when used.
-- Missing string functions: `strncpy`, `strncmp`, `strrchr`, `strstr`, `memchr`; then `atol`, `strtol`, `qsort`.
+## 3. Library (done)
+- `malloc`, `free`, `calloc`, `realloc` in `stdlib.h`; the compiler marks where the heap starts with `__heap`. The stack reserve is `MALLOC_RESERVE` (256), which a program may define.
+- `strncpy`, `strncmp`, `strrchr`, `strstr`, `memchr`, `atol`, `strtol`, `qsort` (a Shell sort: no recursion).
 
 ## 4. Smaller and faster code
 - One division for `/` and `%` on signed values and on longs.
@@ -30,4 +30,3 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 
 ## Open questions
 - Is this order right, or should the game (5) come straight after structs, to steer the rest?
-- Should `malloc` keep a fixed stack reserve (say 512 bytes) or one set by a compiler option?

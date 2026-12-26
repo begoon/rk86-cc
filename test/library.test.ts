@@ -1,0 +1,49 @@
+// The library: memory allocation, strings, numbers and sorting.
+import { describe, expect, test } from "bun:test";
+import { build, output } from "./util.ts";
+
+const run = (body: string, declarations = "") => output(`#include <stdlib.h>\n#include <string.h>\n${declarations}\nint main() { ${body} return 0; }`);
+const stress = "#include <stdlib.h>\nchar *slot[24]; unsigned len[24];\nchar check(char k) { unsigned i; for (i = 0; i < len[k]; i++) if (slot[k][i] != k + 1) return 0; return 1; }\nint main() {\n    unsigned round, bad = 0, fails = 0; char k; char *first;\n    first = malloc(1); free(first);\n    srand(7);\n    for (round = 0; round < 400; round++) {\n        k = rand() % 24;\n        if (slot[k]) { if (!check(k)) bad++; if (rand() & 1) { free(slot[k]); slot[k] = 0; continue; } }\n        {\n            unsigned n = 1 + rand() % 299;\n            char *p = slot[k] ? realloc(slot[k], n) : malloc(n);\n            unsigned i;\n            if (!p) { fails++; continue; }\n            slot[k] = p; len[k] = n;\n            for (i = 0; i < n; i++) p[i] = k + 1;\n        }\n    }\n    for (k = 0; k < 24; k++) { if (slot[k] && !check(k)) bad++; free(slot[k]); }\n    { char *again = malloc(1); printf(\"%u %u %d\", bad, fails, again == first); }\n    return 0;\n}\n";
+const sign = "int sgn(int v) { return v < 0 ? -1 : v > 0; }";
+
+describe("malloc and free", () => {
+    test("blocks are separate and come back", () =>
+        expect(run('char *a = malloc(10), *b = malloc(20), *c = malloc(5); strcpy(a, "alpha"); strcpy(b, "bravo"); strcpy(c, "cc"); printf("%s %s %s %d ", a, b, c, b - a); free(a); free(b); printf("%d", malloc(30) == a);')).toBe("alpha bravo cc 12 1"));
+    test("the heap starts after the variables", () => {
+        const o = build("#include <stdlib.h>\nint big[100]; int main() { char *p = malloc(1); big[99] = 1; return (unsigned)p; }");
+        expect(o.asm).toMatch(new RegExp(`__heap: equ 0*${o.end.toString(16)}h`, "i"));
+    });
+    test("calloc zeroes and checks the product", () => expect(run('int *z = calloc(4, sizeof(int)); printf("%d%d%d%d %d", z[0], z[1], z[2], z[3], calloc(300, 300) == 0);')).toBe("0000 1"));
+    test("realloc keeps the contents", () =>
+        expect(run('char *p = malloc(3), *q = malloc(4); strcpy(p, "xy"); p = realloc(p, 300); strcpy(q, "qq"); q = realloc(q, 500); printf("%s %s %d", p, q, realloc(p, 0) == 0);')).toBe("xy qq 1"));
+    test("NULL when the heap meets the stack reserve", () =>
+        expect(run('unsigned n = 0; char *p, *last = 0; while ((p = malloc(1000)) != 0) { n++; last = p; } printf("%d %d %d", n > 20, (unsigned)SP - (unsigned)last >= 1256, malloc(65535u) == 0);')).toBe("1 1 1"));
+    test("MALLOC_RESERVE sets the reserve", () =>
+        expect(output("#define MALLOC_RESERVE 8000\n#include <stdlib.h>\nint main() { char *p, *last = 0; while ((p = malloc(100)) != 0) last = p; printf(\"%d\", (unsigned)SP - (unsigned)last >= 8100); return 0; }")).toBe("1"));
+    test("random use keeps every block intact and gives everything back", () => expect(output(stress)).toBe("0 0 1"));
+});
+
+describe("strings", () => {
+    test("strncpy pads and cuts", () => expect(run('char b[10]; strncpy(b, "abcdefgh", 4); b[4] = 0; printf("%s ", b); memset(b, 122, 10); strncpy(b, "ab", 5); printf("%d%d%d", b[2], b[4], b[5] == 122);')).toBe("abcd 001"));
+    test("strncmp", () => expect(run('printf("%d %d %d %d", sgn(strncmp("abcd", "abcf", 3)), sgn(strncmp("abcd", "abcf", 4)), sgn(strncmp("ab", "abc", 5)), sgn(strncmp("b", "a", 1)));', sign)).toBe("0 -1 -1 1"));
+    test("strrchr, strstr and memchr", () =>
+        expect(run('printf("%s %d %s %d %s %s %d", strrchr("a/b/c", 47), strrchr("abc", 120) == 0, strstr("hello world", "o w"), strstr("abc", "abd") == 0, strstr("abc", ""), (char *)memchr("abcdef", 100, 6), memchr("abcdef", 100, 3) == 0);')).toBe(
+            "/c 1 o world 1 abc def 1",
+        ));
+});
+
+describe("numbers and sorting", () => {
+    test("strtol", () =>
+        expect(run('char *end; printf("%ld %ld %ld %ld %ld ", strtol("  -1234", &end, 10), strtol("0x1F", 0, 0), strtol("0755", 0, 0), strtol("zz", 0, 36), strtol("12abc", &end, 10)); printf("%s %ld ", end, strtol("+101", 0, 2)); strtol("  x", &end, 10); printf("%d %ld", *end, atol("2000000000"));')).toBe(
+            "-1234 31 493 1295 12 abc 5 32 2000000000",
+        ));
+    test("qsort", () =>
+        expect(run('int v[13] = { 5, -3, 9, 0, 9, 12, -40, 7, 1, 2, 3, 100, -1 }; struct R r[4] = { { "D", 4 }, { "B", 2 }, { "A", 1 }, { "C", 3 } }; int i; qsort(v, 13, sizeof(int), cmp); for (i = 0; i < 13; i++) printf("%d,", v[i]); qsort(r, 4, sizeof(struct R), byk); for (i = 0; i < 4; i++) printf("%s", r[i].name); qsort(v, 0, 2, cmp);',
+            "int cmp(const void *a, const void *b) { int x = *(const int *)a, y = *(const int *)b; return x < y ? -1 : x > y; } struct R { char name[4]; int k; }; int byk(const void *a, const void *b) { return ((const struct R *)a)->k - ((const struct R *)b)->k; }")).toBe(
+            "-40,-3,-1,0,1,2,3,5,7,9,9,12,100,ABCD",
+        ));
+    test("unused functions take no space", () => {
+        const o = build("#include <stdlib.h>\nint main() { return atoi(\"1\"); }");
+        expect(o.asm).not.toMatch(/_malloc|_qsort|_strtol/);
+    });
+});

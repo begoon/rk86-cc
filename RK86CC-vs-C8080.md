@@ -4,7 +4,7 @@ A comparison with [C8080](https://github.com/alemorf/c8080) by Aleksey
 Morozov, a C compiler for the 8080 written in C++. Measured on 26 December
 2026 against its commit `c1c443f` (19 July 2026), built from source, and
 rk86-cc 0.1.0; the rows of the language table for structs by value, compound
-literals and `_Static_assert` come from later rk86-cc.
+literals, `_Static_assert` and `malloc` come from later rk86-cc.
 ([c8080-js](https://github.com/begoon/c8080-js), the TypeScript port of
 C8080, was not measured.)
 
@@ -18,7 +18,7 @@ C8080, was not measured.)
 | choose | when the program needs |
 |---|---|
 | rk86-cc | speed or size on the RK86, recursion beside fast code, registers in C |
-| C8080 | `malloc`, another machine, existing C8080 code |
+| C8080 | another machine, existing C8080 code |
 
 **Read the numbers with this in mind:** the author of rk86-cc also wrote these
 benchmarks and checks, and rk86-cc had been fuzzed heavily before.
@@ -32,7 +32,7 @@ benchmarks and checks, and rk86-cc had been fuzzed heavily before.
 | Machines | Radio-86RK | Radio-86RK, CP/M, Specialist, Micro-80, Iskra 1080 |
 | Output | `.rk .rkr .pki .gam .bin .asm .lst` | `.bin`, `.rks`, `.asm`, `.lst` |
 | Low-level language | registers and `asm` inside C | CMM, a separate C-like assembler (`-m`) |
-| Library | monitor calls, strings, the `printf` family, basic stdlib | adds heap, `time`, console, graphics, unpacker |
+| Library | monitor calls, strings, the `printf` family, heap, `qsort`, `strtol` | adds `time`, console, graphics, unpacker |
 | Tests | unit tests, differential fuzzer | sample programs in `tests/` |
 | Licence | MIT | GPL-3.0; library Apache-2.0 |
 
@@ -135,7 +135,7 @@ Checked by compiling and running small programs (`bench/features.ts`).
 
 | feature | rk86-cc | C8080 | C8080 `-S` |
 |---|---|---|---|
-| `malloc` | no | **yes** | **yes** |
+| `malloc` | **yes** | **yes** | **yes** |
 | struct passed by value | **yes** | **yes** | no |
 | recursion | **yes** | no | **yes** |
 | calls through function pointers | **yes** | no | **yes** |
@@ -222,5 +222,4 @@ C8080_FLAGS=-A/path/to/c8080/include/sjasmplus.macos just compare /path/to/c8080
 
 ## What rk86-cc could take next
 
-1. `malloc`.
-2. One division for `/` and `%` on signed values and on longs.
+1. One division for `/` and `%` on signed values and on longs.

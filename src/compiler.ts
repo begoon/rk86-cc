@@ -241,6 +241,7 @@ export function compile(source: string, file: string, opts: Options = {}): Outpu
         const zeroEnd = at;
         const equ = bss.map((b) => `${b.name}: equ ${hex(b.address)}`);
         for (const [s, off] of frameAt) equ.push(`${s}: equ ${hex(zeroEnd + off)}`);
+        equ.push(`__heap: equ ${hex(zeroEnd + frames)}`); // malloc starts here
         lines.push(`; ${file.split("/").at(-1)}, compiled by rk86-cc`, "", `    org  ${hex(org)}`, "", "__start:");
         if (stack) lines.push(`    lxi  sp, ${hex(stack)}`);
         lines.push(`    lxi  h, ${hex(opts.exit ?? MONITOR_PROMPT)}`, "    push h");

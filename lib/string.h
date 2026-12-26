@@ -130,3 +130,36 @@ char *strchr(const char *s, char c) {
         if (!*s) return NULL;
     }
 }
+char *strncpy(char *to, const char *from, size_t n) {
+    char *p = to;
+    for (; n && *from; n--) *p++ = *from++;
+    for (; n; n--) *p++ = 0;
+    return to;
+}
+int strncmp(const char *a, const char *b, size_t n) {
+    for (; n; n--, a++, b++) {
+        if (*a != *b) return *a - *b;
+        if (!*a) break;
+    }
+    return 0;
+}
+char *strrchr(const char *s, char c) {
+    const char *found = NULL;
+    for (;; s++) {
+        if (*s == c) found = s;
+        if (!*s) return (char *)found;
+    }
+}
+char *strstr(const char *s, const char *word) {
+    size_t n = strlen(word);
+    for (;; s++) {
+        if (!strncmp(s, word, n)) return (char *)s;
+        if (!*s) return NULL;
+    }
+}
+void *memchr(const void *s, char c, size_t n) {
+    const char *p = s;
+    for (; n; n--, p++)
+        if (*p == c) return (void *)p;
+    return NULL;
+}
