@@ -2,12 +2,9 @@
 
 Each step ends with unit tests, fuzzing on unused seeds, a run on the real monitor ROM, updated docs and its own commit.
 
-## 1. Structs by value
-- **Arguments:** the caller passes the struct's address like any pointer; the callee copies it into its own variable on entry. This also covers recursion and calls through pointers.
-- **No copy** when the callee only reads the parameter and nothing it does can change the original.
-- **Results:** the caller passes a hidden address for the result, first in the argument order. `x = f(x)` goes through a temporary unless writing straight into `x` is provably safe.
-- **Also:** `f().field`, `return cond ? a : b`, and a struct result passed straight to another call. Structs in `...` stay an error.
-- **Work:** `parser.ts` (lift the two errors), a new pass before `long.ts` that rewrites everything to pointers and copies, struct functions in `test/fuzz.ts`.
+## 1. Structs by value (done)
+- `src/struct.ts`; the calling convention is in `DESIGN.md`.
+- Left for later: a local that is only returned could live in the caller's result instead of being copied there.
 
 ## 2. Small language gaps
 - `_Static_assert`, then compound literals `(struct P){1, 2}`, which are most useful once structs can be passed.

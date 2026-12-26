@@ -61,12 +61,12 @@ In the source tree, `just run examples/snake.c` compiles and runs an example.
 
 - `char` (unsigned), `signed char`, 16-bit `int` and `unsigned`, 32-bit `long`
   and `unsigned long`, `_Bool`, pointers, arrays, `struct`, `union`, `enum`, `typedef`, function pointers.
+- Structs and unions passed to and returned from functions by value.
 - All C statements, all initializers, prototypes and K&R definitions, and a
   full preprocessor.
 - Functions with variable arguments (`stdarg.h`), `sprintf`, `snprintf`,
   `vprintf`, `vsprintf`, `vsnprintf`.
-- **Not supported:** `long long`, `float`, bit-fields, passing or returning a
-  struct by value.
+- **Not supported:** `long long`, `float`, bit-fields, structs in `...`.
 - `printf` with a literal format becomes direct calls at compile time, so it is
   small. A format computed at run time, `*`, a precision, or the flags `-`, `+`
   and space bring in a format interpreter (about 1 KB, 1.6 KB if some format

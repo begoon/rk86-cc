@@ -3,20 +3,22 @@
 A comparison with [C8080](https://github.com/alemorf/c8080) by Aleksey
 Morozov, a C compiler for the 8080 written in C++. Measured on 26 December
 2026 against its commit `c1c443f` (19 July 2026), built from source, and
-rk86-cc 0.1.0. ([c8080-js](https://github.com/begoon/c8080-js), the
-TypeScript port of C8080, was not measured.)
+rk86-cc 0.1.0; the two struct rows of the language table come from rk86-cc
+with structs by value, after 0.1.0.
+([c8080-js](https://github.com/begoon/c8080-js), the TypeScript port of
+C8080, was not measured.)
 
 ## Summary
 
 - **rk86-cc** makes faster and smaller code, follows C's arithmetic rules more
   closely, and gives direct access to registers and monitor calls.
-- **C8080** passes structs by value, has a much
-  larger library, runs on five machines, and has real games written with it.
+- **C8080** has a much larger library, runs on five machines, and has real
+  games written with it.
 
 | choose | when the program needs |
 |---|---|
 | rk86-cc | speed or size on the RK86, recursion beside fast code, registers in C |
-| C8080 | `malloc`, structs by value, another machine, existing C8080 code |
+| C8080 | `malloc`, another machine, existing C8080 code |
 
 **Read the numbers with this in mind:** the author of rk86-cc also wrote these
 benchmarks and checks, and rk86-cc had been fuzzed heavily before.
@@ -134,14 +136,14 @@ Checked by compiling and running small programs (`bench/features.ts`).
 | feature | rk86-cc | C8080 | C8080 `-S` |
 |---|---|---|---|
 | `malloc` | no | **yes** | **yes** |
-| struct passed by value | no | **yes** | no |
+| struct passed by value | **yes** | **yes** | no |
 | recursion | **yes** | no | **yes** |
 | calls through function pointers | **yes** | no | **yes** |
 | local array initializers | **yes** | no | no |
 | designated initializers | **yes** | no | no |
 | K&R definitions | **yes** | no | no |
 | `sizeof x` without parentheses | **yes** | no | no |
-| struct returned by value | no | no | no |
+| struct returned by value | **yes** | no | no |
 | `long long`, `float` | no | declared, arithmetic fails | same |
 | bit-fields, compound literals, `_Static_assert` | no | no | no |
 
@@ -219,6 +221,5 @@ C8080_FLAGS=-A/path/to/c8080/include/sjasmplus.macos just compare /path/to/c8080
 
 ## What rk86-cc could take next
 
-1. Passing structs by value.
-2. `malloc`.
-3. One division for `/` and `%` on signed values and on longs.
+1. `malloc`.
+2. One division for `/` and `%` on signed values and on longs.

@@ -37,6 +37,12 @@ function generate(seed: number, wide: boolean): { rk: string; host: string } {
     let scope: V[] = [];
     let ptrs: { name: string; t: T }[] = [];
     let pureBody = false; // the function being generated changes only its own variables
+    // Functions that take a struct S by value; ret "struct" returns one.
+    interface SF { name: string; ret: T | "struct"; x: T; rec: boolean; pure: boolean; viaPtr: boolean }
+    const sfuncs: SF[] = [];
+    let structs: string[] = []; // struct S variables of the function being generated
+    const fields = (wide ? ["a", "b", "c", "d", "e"] : ["a", "b", "c", "d"]) as ("a" | "b" | "c" | "d" | "e")[];
+    const fieldType = { a: "char", b: "int", c: "signed char", d: "unsigned", e: "long" } as const;
 
     const constant = (): E => {
         if (wide && rnd(4) === 0) {
@@ -159,6 +165,14 @@ function generate(seed: number, wide: boolean): { rk: string; host: string } {
         }
         // C leaves the order of calls in an expression open, so only
         // functions without side effects take part in expressions.
+        const spure = sfuncs.filter((f) => f.pure);
+        if (spure.length && rnd(3) === 0) {
+            const f = pick(spure);
+            const c = structCall(f, d, true);
+            if (f.ret !== "struct") return load(c.rk, f.ret, c.host);
+            const m = pick(fields);
+            return load(`${c.rk}.${m}`, fieldType[m], `${c.host}.${m}`);
+        }
         const pure = funcs.filter((f) => f.pure);
         if (pure.length) return callOf(pick(pure), d);
         return expr(0);
@@ -171,6 +185,44 @@ function generate(seed: number, wide: boolean): { rk: string; host: string } {
             const viaPtr = byPointer(f) && rnd(4) === 0;
             const name = viaPtr ? `(p_${f.name})` : f.name;
             return load(`${name}(${args.map((a) => a.rk).join(", ")})`, f.ret, `${name}(${args.map((a) => a.host).join(", ")})`);
+    };
+    // A struct S value: a variable, or the result of a call.
+    const structAt = (own: boolean) => {
+        const list = [...structs, ...(own ? [] : ["gs", "*gp", `sa[${rnd(4)}]`, `sa[${rnd(4)}]`])];
+        return pick(list.length ? list : ["gs"]);
+    };
+    const structValue = (d: number, pureOnly: boolean): { rk: string; host: string } => {
+        const callees = sfuncs.filter((f) => f.ret === "struct" && (f.pure || !pureOnly));
+        if (d > 0 && callees.length && rnd(3) === 0) return structCall(pick(callees), d, pureOnly);
+        const v = structAt(false);
+        return { rk: v, host: v };
+    };
+    const structCall = (f: SF, d: number, pureOnly: boolean): { rk: string; host: string } => {
+        // the other argument may read what an impure call changes
+        const a = structValue(d - 1, true);
+        const x = expr(Math.max(0, d - 2));
+        const depth = f.rec ? `${rnd(4)}, ` : "";
+        const name = f.viaPtr && rnd(3) === 0 ? `(q_${f.name})` : f.name;
+        return { rk: `${name}(${depth}${a.rk}, ${x.rk})`, host: `${name}(${depth}${a.host}, (${H[f.x]})${x.host})` };
+    };
+    // A struct assignment, often from a call, then a look at the result.
+    const structStmt = (ind: string): boolean => {
+        const to = structAt(pureBody);
+        if (pureBody && !structs.length) return false;
+        let e = structValue(2, pureBody);
+        const callees = sfuncs.filter((f) => f.ret === "struct" && (f.pure || !pureBody));
+        if (callees.length && rnd(2)) e = structCall(pick(callees), 2, pureBody);
+        if (rnd(4) === 0) {
+            const c = cond(1);
+            const other = structValue(1, pureBody);
+            e = rnd(2) ? { rk: `(${c.rk} ? ${e.rk} : ${other.rk})`, host: `(${c.host} ? ${e.host} : ${other.host})` } : { rk: `(${c.rk} ? ${other.rk} : ${e.rk})`, host: `(${c.host} ? ${other.host} : ${e.host})` };
+        }
+        both(`${ind}${to} = ${e.rk};`, `${ind}${to} = ${e.host};`);
+        const m = pick(fields);
+        const f = to === "*gp" ? `gp->${m}` : `${to}.${m}`;
+        const sum = pureBody ? "z" : "g_sum";
+        both(`${ind}${sum} += ${f};`, `${ind}${sum} = (u16)(${sum} + ${f});`);
+        return true;
     };
     const cond = (d: number): { rk: string; host: string } => {
         const k = rnd(8);
@@ -192,6 +244,7 @@ function generate(seed: number, wide: boolean): { rk: string; host: string } {
     };
 
     const stmt = (d: number, ind: string, ret?: T): void => {
+        if (sfuncs.length && rnd(8) === 0 && structStmt(ind)) return;
         const k = rnd(27);
         if (k === 26 && !pureBody) {
             // struct assignment, then a use of what was there before
@@ -445,8 +498,63 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
         funcs.push(f);
         if (byPointer(f)) both(`${ret} (*p_f${n})(${params.join(", ") || "void"}) = f${n};`, `${H[ret]} (*p_f${n})(${params.map((t) => H[t]).join(", ") || "void"}) = f${n};`);
     }
+    const nsf = rnd(4);
+    for (let n = 0; n < nsf; n++) {
+        const rec = rnd(4) === 0;
+        const ret: T | "struct" = rnd(4) ? "struct" : pick(types);
+        const x = pick(types);
+        const readOnly = rnd(3) === 0;
+        const f: SF = { name: `s${n}`, ret, x, rec, pure: rnd(2) === 0, viaPtr: !rec && !isLong(x) && rnd(3) === 0 };
+        pureBody = f.pure;
+        const r = ret === "struct" ? "struct S" : ret;
+        const depth = rec ? "char d, " : "";
+        both(`${r} s${n}(${depth}struct S p${n}, ${x} x${n}) {`, `${ret === "struct" ? "struct S" : H[ret]} s${n}(${depth.replace("char", "u8")}struct S p${n}, ${H[x]} x${n}) {`);
+        scope = [{ name: `x${n}`, t: x }, ...fields.map((m) => ({ name: `p${n}.${m}`, t: fieldType[m], ro: readOnly }))];
+        structs = readOnly ? [] : [`p${n}`];
+        decl("  ", "unsigned", "z = 0;");
+        scope.push({ name: "z", t: "unsigned" });
+        if (rnd(2)) {
+            const from = structValue(1, f.pure);
+            both(`  struct S r${n} = ${from.rk};`, `  struct S r${n} = ${from.host};`);
+            structs.push(`r${n}`);
+            scope.push(...fields.map((m) => ({ name: `r${n}.${m}`, t: fieldType[m] })));
+        }
+        if (rec) both(`  if (d == 0) return ${ret === "struct" ? `p${n}` : `p${n}.b`};`, `  if (d == 0) return ${ret === "struct" ? `p${n}` : `(${H[ret]})p${n}.b`};`);
+        const ns = 1 + rnd(3);
+        for (let k = 0; k < ns; k++) stmt(2, "  ", ret === "struct" ? undefined : ret);
+        if (ret === "struct") {
+            const local = structs.filter((v) => v !== `p${n}`);
+            const k = rnd(4);
+            if (rec) {
+                const a = pick([`p${n}`, ...local]);
+                const e = expr(1);
+                both(`  return s${n}(d - 1, ${a}, ${e.rk});`, `  return s${n}(d - 1, ${a}, (${H[x]})${e.host});`);
+            } else if (k === 0 && local.length) {
+                const c = cond(1);
+                both(`  return ${c.rk} ? p${n} : ${local[0]};`, `  return ${c.host} ? p${n} : ${local[0]};`);
+            } else if (k === 1) {
+                const e = structValue(2, f.pure);
+                both(`  return ${e.rk};`, `  return ${e.host};`);
+            } else both(`  return ${pick([`p${n}`, ...local])};`);
+        } else if (rec) {
+            const e = expr(1);
+            const c = load(`s${n}(d - 1, p${n}, ${e.rk})`, ret, `s${n}(d - 1, p${n}, (${H[x]})${e.host})`);
+            const t = arith(c, { t: "int" });
+            both(`  return ${c.rk} + p${n}.b;`, `  return (${H[ret]})((u32)(${C[t]})${c.host} + (u32)(${C[t]})p${n}.b);`);
+        } else {
+            const e = expr(2);
+            both(`  return ${e.rk};`, `  return (${H[ret]})${e.host};`);
+        }
+        both("}");
+        pureBody = false;
+        structs = [];
+        sfuncs.push(f);
+        if (f.viaPtr) both(`${r} (*q_s${n})(struct S, ${x}) = s${n};`, `${ret === "struct" ? "struct S" : H[ret]} (*q_s${n})(struct S, ${H[x]}) = s${n};`);
+    }
     both("void main() {", "int main() {");
     scope = [];
+    both("  struct S ms = sa[2];");
+    structs = ["ms"];
     for (let k = 0; k < 4; k++) {
         const t = pick(types);
         decl("  ", t, `m${k} = ${rnd(100)};`);
@@ -454,6 +562,7 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
     }
     for (let k = 0; k < 7; k++) stmt(3, "  ");
     for (const v of [...scope, ...globals]) both(`  ${print(v.t)}(${v.name});`);
+    for (const m of fields) both(`  ${print(fieldType[m])}(ms.${m});`);
     if (wide) both("  { int k; L(gs.e); for (k = 0; k < 4; k++) L(sa[k].e); }");
     both("  P(g_sum); P(gs.a); P(gs.b); P(gs.c); P(gs.d);");
     both("  { int k; for (k = 0; k < 4; k++) { P(sa[k].a); P(sa[k].b); P(sa[k].c); P(sa[k].d); } }");

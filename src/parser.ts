@@ -337,7 +337,6 @@ export class Parser {
                     return (t) => {
                         const ret = rest(t);
                         if (ret.k === "arr" || ret.k === "func") this.fail(`a function cannot return ${typeName(ret)}`, at);
-                        if (ret.k === "struct") this.fail("a function cannot return a struct: pass a pointer instead", at);
                         return { k: "func", ret, ...f };
                     };
                 }
@@ -385,7 +384,7 @@ export class Parser {
             const spec = this.specifiers();
             const d = this.declarator(spec.t, true);
             const t = this.decay(d.t);
-            if (t.k === "struct") this.fail("structs cannot be passed by value: pass a pointer instead", d.at);
+            if (t.k === "struct" && d.attrs.reg) this.fail("a struct does not fit in a register: it is passed by address", d.at);
             if (t.k === "void") this.fail("a parameter cannot be void", d.at);
             if (isLong(t) && d.attrs.reg) this.fail("a long does not fit in one register pair", d.at);
             params.push({ name: d.name || undefined, t, reg: d.attrs.reg });
@@ -824,7 +823,7 @@ export class Parser {
                         this.fail(`${this.fn!.sym.name} returns no value`, t);
                     }
                     this.checkAssign(ret, e, t);
-                    return { k: "return", e: conv(e, ret) };
+                    return { k: "return", e: this.convert(e, ret) };
                 }
                 case "asm":
                 case "__asm": {
@@ -896,9 +895,23 @@ export class Parser {
     private value(e: Expr): Expr {
         if (e.t.k === "arr") {
             const t = ptr(e.t.of);
+            if (e.k === "comma") return { ...e, r: this.value(e.r), t };
             return e.k === "sym" ? { k: "addr", s: e.s, off: e.off, t } : { ...(e as Extract<Expr, { k: "deref" }>).p, t };
         }
         return e;
+    }
+    // conv, which leaves structs alone: struct.ts passes them by address.
+    private convert(e: Expr, t: CType): Expr {
+        return t.k === "struct" ? e : conv(e, t);
+    }
+    // A struct that is not an lvalue, such as a function result, goes to a
+    // temporary so that its fields can be read: f().x is (t = f(), t).x.
+    private temporary(e: Expr, at: Tok): Expr {
+        const fn = this.fn ?? this.fail("this struct has no address", at);
+        const s: Sym = { name: "", asm: this.asmName(`_${fn.sym.name}__s`), kind: "var", t: e.t, local: true, scope: [0, Infinity] };
+        fn.locals.push(s);
+        const v = this.lvalueOf(s);
+        return { k: "comma", l: { k: "assign", t: e.t, l: v, r: e }, r: { ...v }, t: e.t };
     }
     private lvalueOf(s: Sym): Expr {
         return { k: "sym", s, off: 0, t: s.t };
@@ -944,7 +957,7 @@ export class Parser {
         if (l.t.konst && l.k !== "reg") this.fail("assignment to a const object", at);
         r = this.value(r);
         this.checkAssign(l.t, r, at);
-        if (l.t.k === "struct") return { k: "copy", t: VOID, l: this.address(l, at), r: this.address(r, at), n: sizeOf(l.t) };
+        if (l.t.k === "struct") return { k: "assign", t: l.t, l, r };
         if (l.k === "reg") this.noteReg(l.r, true, at);
         return { k: "assign", t: l.t, l, r: conv(r, l.t) };
     }
@@ -991,6 +1004,7 @@ export class Parser {
         else if (a.t.k === "ptr") (t = a.t), (b = conv(b, t));
         else if (b.t.k === "ptr") (t = b.t), (a = conv(a, t));
         else if (a.t.k === "void" && b.t.k === "void") t = VOID;
+        else if (a.t.k === "struct" && b.t.k === "struct" && a.t.tag === b.t.tag) t = a.t;
         else this.fail("the branches of ?: have different types", at);
         if (cond.k === "num") return cond.v ? a : b;
         return { k: "sel", c: cond, a, b, t };
@@ -1139,9 +1153,14 @@ export class Parser {
                 const f = e.t.tag.fields?.find((x) => x.name === name);
                 if (!f) return this.fail(`${typeName(e.t)} has no field ${name}`, at);
                 const t = e.t.vol ? ({ ...f.t, vol: true } as CType) : f.t;
-                if (e.k === "sym") e = { ...e, off: e.off + f.off, t };
-                else if (e.k === "deref") e = { k: "deref", p: binary("+", e.p, num(f.off), e.p.t), t };
-                else this.fail("this struct has no address", at);
+                const field = (e: Expr): Expr => {
+                    if (e.k === "sym") return { ...e, off: e.off + f.off, t };
+                    if (e.k === "deref") return { k: "deref", p: binary("+", e.p, num(f.off), e.p.t), t };
+                    // only a temporary made below: (t = f(), t).x
+                    if (e.k === "comma" && e.l.k === "assign" && e.r.k === "sym" && !e.r.s.name) return { ...e, r: field(e.r), t };
+                    return field(this.temporary(e, at));
+                };
+                e = field(e);
             } else if (this.accept("++")) e = this.increment(e, 1, true, at);
             else if (this.accept("--")) e = this.increment(e, -1, true, at);
             else return e;
@@ -1176,7 +1195,7 @@ export class Parser {
                 return a.t.k === "int" ? this.promote(a) : a;
             }
             this.checkAssign(ft.params[n].t, a, ats[n]);
-            return conv(a, ft.params[n].t);
+            return this.convert(a, ft.params[n].t);
         });
         return { k: "call", f: direct, p: direct ? undefined : callee, ft, args: conved, t: ft.ret };
     }

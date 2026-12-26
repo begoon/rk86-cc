@@ -4,6 +4,7 @@ import {
     UINT, binary, children, conv, hasEffects, mapExpr, mapStmt, num, range, sizeOf, walkExpr, walkStmt, type CType, type Expr, type FuncDef, type Stmt, type Sym,
 } from "./ast.ts";
 import { lowerLongs } from "./long.ts";
+import { lowerStructs } from "./struct.ts";
 import type { Unit } from "./parser.ts";
 
 export interface FuncInfo {
@@ -286,6 +287,7 @@ export function lower(unit: Unit, entry = "main"): Program {
         const info: FuncInfo = { sym: s, def, calls: new Set(), indirect: false, scc: 0, recursive: false };
         infos.set(s, info);
         def.body = simplifyStmt(foldFeature(def.body, unit));
+        lowerStructs(def, unit, (t) => newTemp(info, unit, t));
         lowerLongs(def, unit, (t) => newTemp(info, unit, t));
         narrowCounters(def);
         def.body = mapStmt(def.body, (e) => compound(e, (t) => newTemp(info, unit, t)));

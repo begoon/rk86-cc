@@ -1,0 +1,67 @@
+// Structs passed and returned by value. test/fuzz.ts compares random struct
+// functions with the host.
+import { describe, expect, test } from "bun:test";
+import { build, output } from "./util.ts";
+
+const P = `struct P { int x, y; };
+struct P make(int x, int y) { struct P p; p.x = x; p.y = y; return p; }
+void show(struct P p) { printf("(%d,%d)", p.x, p.y); }`;
+const run = (declarations: string, body: string) => output(`${P}\n${declarations}\nint main() { ${body} return 0; }`);
+const asm = (declarations: string, body = "") => build(`#include <stdio.h>\n${P}\n${declarations}\nint main() { ${body} return 0; }`).asm;
+// The code of one function.
+const code = (text: string, name: string) => text.split(/\n(?=_\w+:)/).find((f) => f.startsWith(`_${name}:`)) ?? "";
+
+describe("structs by value", () => {
+    test("arguments and results", () => expect(run("int sum(struct P p) { return p.x + p.y; }", "struct P a = make(1, 2); show(a); printf(\" %d\", sum(a) + sum(make(3, 4)));")).toBe("(1,2) 10"));
+    test("the callee changes its own copy", () => expect(run("int f(struct P p) { p.x = 9; return p.x + p.y; } struct P g = { 1, 2 };", 'printf("%d ", f(g)); show(g);')).toBe("11 (1,2)"));
+    test("x = f(x) and chains", () =>
+        expect(run("struct P swap(struct P p) { int t = p.x; p.x = p.y; p.y = t; return p; } struct P add(struct P a, struct P b) { a.x += b.x; a.y += b.y; return a; }", "struct P a = make(1, 2); a = swap(a); show(a); a = add(a, add(a, a)); show(a); show(swap(swap(a)));")).toBe(
+            "(2,1)(6,3)(6,3)",
+        ));
+    test("a field of a result", () => expect(run("struct Q { char c; int a[3]; struct P in; }; struct Q q(int k) { struct Q r; r.c = k; r.a[2] = k * 3; r.in = make(k, -k); return r; }", 'printf("%d %d %d %d", q(4).a[2], q(5).in.y, q(65).c, q(2).a[2] + q(3).in.x);')).toBe("12 -5 65 9"));
+    test("?: and a comma give struct values", () =>
+        expect(run("struct P pick(int c, struct P a, struct P b) { return c ? a : b; } struct P g;", "struct P a = make(1, 2), b = make(3, 4); show(pick(1, a, b)); show(pick(0, a, b)); g = (1, b); show(g); show(0 ? a : make(5, 6));")).toBe("(1,2)(3,4)(3,4)(5,6)"));
+    test("assignments in a chain and as arguments", () => expect(run("struct P g, h;", "struct P a = make(7, 8); g = h = a; show(g); show(h = make(1, 1)); show(h);")).toBe("(7,8)(1,1)(1,1)"));
+    test("recursion", () =>
+        expect(run("struct P fib(int n) { struct P r; if (n < 2) return make(n, 0); r = fib(n - 1); r.x += fib(n - 2).x; r.y++; return r; }", "show(fib(12));")).toBe("(144,11)"));
+    test("a call through a pointer", () => expect(run("struct P twice(struct P p) { p.x *= 2; p.y *= 2; return p; } struct P (*f)(struct P) = twice;", "show(f(f(make(1, 3))));")).toBe("(4,12)"));
+    test("more arguments than registers", () => expect(run("int f(int a, struct P b, char c, struct P d, int e) { return a + b.y + c + d.x + e; }", 'printf("%d", f(1, make(0, 2), 3, make(4, 0), 5));')).toBe("15"));
+    test("longs and unions", () =>
+        expect(run("struct L { char c; long v; }; union U { long l; int w[2]; }; struct L inc(struct L a) { a.v += 70000; a.c++; return a; } union U flip(union U u) { int t = u.w[0]; u.w[0] = u.w[1]; u.w[1] = t; return u; }", 'struct L a = { 1, 100000 }; union U u; a = inc(inc(a)); u.l = 0x12345678; u = flip(u); printf("%d %ld %lx", a.c, a.v, u.l);')).toBe(
+            "3 240000 56781234",
+        ));
+    test("the callee changes the original before it reads its copy", () =>
+        expect(run("struct P g = { 1, 2 }; int f(struct P p) { g.x = 100; return p.x; }", 'printf("%d", f(g));')).toBe("1"));
+    test("a parameter given a result is copied", () => expect(run("struct P g = { 1, 2 }; int f(struct P p) { p = make(5, 6); return p.x; }", 'printf("%d ", f(g)); show(g);')).toBe("5 (1,2)"));
+    test("the result goes where the callee can see it", () =>
+        expect(run("struct P g = { 1, 2 }; struct P f(void) { struct P r; r.x = g.y; r.y = g.x; return r; } struct P h(void) { struct P r = make(10, 20); r.x = g.x; return r; }", "g = f(); show(g); g = h(); show(g);")).toBe("(2,1)(2,20)"));
+    test("a result written through a pointer", () => expect(run("struct P g[2];", "struct P *p = g; *p = make(1, 2); p[1] = make(3, 4); show(g[0]); show(g[1]);")).toBe("(1,2)(3,4)"));
+    test("a discarded result", () => expect(run("int n; struct P f(void) { n++; return make(n, n); }", 'f(); (void)f(); printf("%d", n);')).toBe("2"));
+});
+
+describe("code for structs by value", () => {
+    test("a parameter that is only read is not copied", () => {
+        const text = asm("int sum(struct P p) { return p.x + p.y; } void see(struct P p) { show(p); }", "struct P a = make(1, 2); printf(\"%d\", sum(a)); see(a);");
+        expect(code(text, "sum")).not.toMatch(/__copy/);
+        expect(code(text, "show")).not.toMatch(/__copy/);
+        expect(code(text, "see")).not.toMatch(/__copy/);
+    });
+    test("a parameter that is changed is copied", () => expect(code(asm("int f(struct P p) { p.x++; return p.x; }", "struct P a; f(a);"), "f")).toMatch(/__copy/));
+    test("one that the callee may change through a global is copied", () => expect(code(asm("struct P g; int f(struct P p) { g.x = 1; return p.x; }", "f(g);"), "f")).toMatch(/__copy/));
+    test("a result is written straight into a local", () => {
+        const text = code(asm("", "struct P a; a = make(1, 2); show(a);"), "main");
+        expect(text).not.toMatch(/__copy/);
+    });
+    test("a result passes straight through", () => expect(code(asm("struct P twice(struct P p) { return make(p.x * 2, p.y); }", "show(twice(make(1, 2)));"), "twice")).toMatch(/jmp\s+_make/));
+});
+
+describe("errors", () => {
+    for (const [source, message] of [
+        ["int f(int n, ...); struct P g; void main() { f(1, g); }", "cannot be a variable argument"],
+        ["struct Q { int a; }; struct P g; struct Q h; void main() { g = h; }", "cannot be converted"],
+        ["struct P g; int f(struct P p); void main() { f(1); }", "cannot be converted"],
+        ["void main() { &make(1, 2); }", "has no address"],
+        ["void main() { make(1, 2).x = 5; }", "cannot be assigned"],
+        ["int f(struct P p __reg(hl));", "passed by address"],
+    ]) test(source, () => expect(() => build(`#include <stdio.h>\n${P}\n${source}`)).toThrow(message));
+});

@@ -35,6 +35,16 @@ something there and the callee really changes them.
 
 So `int add(int a, int b) { return a + b; }` is `dad d / ret`.
 
+A struct argument travels as its address, a word like any pointer. The
+callee copies it into its own variable on entry, unless it only reads it and
+nothing it does can change the original: it writes only its own variables and
+calls only functions that do the same. Then it reads the caller's struct in
+place. A struct result is written through a hidden pointer that the caller
+passes as the first argument, so `struct P f(int)` is called like
+`void f(struct P *, int)`. The caller passes its own variable when the callee
+cannot see it, and a temporary otherwise, as in `x = f(x)` or for a global;
+`return g(...)` passes the pointer on.
+
 Variable arguments, those that match `...`, go on the CPU stack, and the caller
 takes them off again. `char` becomes `int`, and a `long` takes two words with the
 low one at the lower address. `va_start` gives the address of the first one, so
@@ -66,6 +76,7 @@ ROM may need different lists.
 | --- | --- |
 | `lexer.ts`, `preprocessor.ts` | tokens, macros |
 | `parser.ts`, `ast.ts` | typed tree, constant folding, value ranges |
+| `struct.ts` | structs by value turned into addresses and block copies |
 | `long.ts` | 32-bit values turned into words and helper calls |
 | `lower.ts` | reachability, call graph, recursion, narrow and countdown loops |
 | `codegen.ts` | several sequences for every expression; the cheapest valid one wins |
@@ -114,7 +125,9 @@ stubs deliberately destroy every register they are allowed to.
 
 `test/variadic.test.ts` covers variable arguments and formatted output.
 `test/long.test.ts` checks every 32-bit operator against exact arithmetic.
+`test/struct.test.ts` covers structs passed and returned by value.
 
-`test/fuzz.ts` writes random programs (those with odd seeds use longs), compiles each with this compiler and
+`test/fuzz.ts` writes random programs (those with odd seeds use longs), with functions
+that take and return structs, compiles each with this compiler and
 with the host's C compiler, and compares what they print. Run it after any
 change to `codegen.ts`, `optimizer.ts`, `lower.ts` or `long.ts`.
