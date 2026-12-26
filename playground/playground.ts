@@ -2,6 +2,7 @@
 // as you type. Built from the c8080-js playground.
 import { CError, compile, type Output } from "../src/compiler.ts";
 import type { SourceReader } from "../src/preprocessor.ts";
+import { highlightAsm, highlightC } from "./highlight.ts";
 
 import rk86H from "../lib/rk86.h" with { type: "text" };
 import stdargH from "../lib/stdarg.h" with { type: "text" };
@@ -121,6 +122,7 @@ const newHandoffId = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now().to
 function init(): void {
     const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
     const sourceElement = element<HTMLTextAreaElement>("source");
+    const colorsElement = element<HTMLPreElement>("source-colors").firstElementChild as HTMLElement;
     const asmElement = element<HTMLPreElement>("asm");
     const errorElement = element<HTMLDivElement>("error");
     const statusElement = element<HTMLDivElement>("status");
@@ -158,6 +160,17 @@ function init(): void {
         if (e.key === "Enter") closeConfirm(true);
     });
 
+    // The editor is transparent over a coloured copy of its text, which
+    // follows its scrolling.
+    const follow = (): void => {
+        colorsElement.style.transform = `translate(${-sourceElement.scrollLeft}px, ${-sourceElement.scrollTop}px)`;
+    };
+    const paint = (): void => {
+        colorsElement.innerHTML = highlightC(sourceElement.value) + "\n";
+        follow();
+    };
+    sourceElement.addEventListener("scroll", follow);
+
     applyTheme(loadTheme());
     themeButton.addEventListener("click", () => {
         const next: Theme = document.body.classList.contains("theme-light") ? "dark" : "light";
@@ -168,6 +181,7 @@ function init(): void {
     const replaceSource = async (text: string, what: string): Promise<void> => {
         if (sourceElement.value !== text && !(await askConfirm(`Replace the editor contents with ${what}? Your current edits will be lost.`))) return;
         sourceElement.value = text;
+        paint();
         run();
         sourceElement.focus();
     };
@@ -233,7 +247,8 @@ function init(): void {
         const result = build(sourceElement.value);
         latest = result;
         const { output, error } = result;
-        asmElement.textContent = output?.asm ?? "(no output)";
+        if (output) asmElement.innerHTML = highlightAsm(output.asm);
+        else asmElement.textContent = "(no output)";
         const warnings = output?.warnings ?? [];
         errorElement.textContent = error ?? warnings.join("\n");
         errorElement.hidden = !error && warnings.length === 0;
@@ -248,7 +263,12 @@ function init(): void {
         localStorage.setItem(STORAGE_KEY, sourceElement.value);
     };
 
-    sourceElement.addEventListener("input", debounce(run, () => Math.max(150, latest?.ms ?? 0)));
+    const later = debounce(run, () => Math.max(150, latest?.ms ?? 0));
+    sourceElement.addEventListener("input", () => {
+        paint();
+        later();
+    });
+    paint();
     run();
 }
 

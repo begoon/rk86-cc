@@ -203,7 +203,7 @@ fuzzer learn to write struct assignments.
 C8080 has been used for complete programs: 2048, Color Lines, a Sokoban, Tetris
 and a file manager are among its examples, and its 2048 for the RK86 starts
 in the rk86.ru emulator. rk86-cc has the small programs in `examples/` and
-one complete game, Lantern (7.8 KB), checked there with the real monitor ROM. Neither was tested on real hardware
+one complete game, Lantern (7.7 KB), checked there with the real monitor ROM. Neither was tested on real hardware
 for this comparison.
 
 ## Method and limits
