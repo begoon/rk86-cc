@@ -200,3 +200,19 @@ describe("errors", () => {
         expect(text).toContain(message);
     });
 });
+
+describe("signed comparisons of small values", () => {
+    const xs = [0, 1, 2, 3, 127, 128, 254, 255];
+    const program = `#include <stdio.h>
+        unsigned char xs[] = { ${xs} };
+        void main() {
+            for (char i = 0; i < ${xs.length}; i++)
+                for (char j = 0; j < ${xs.length}; j++) {
+                    unsigned char x = xs[i], w = xs[j];
+                    putchar('0' + (x < w - 1) + 2 * (x - 2 >= w) + 4 * (x - 3 < w - 1));
+                }
+        }`;
+    test("x < w - 1 becomes x + 1 < w without the sign helper", () => expect(build(program).asm).not.toMatch(/__scmp/));
+    test("and gives C's results at the edges", () =>
+        expect(exec(program).out).toBe(xs.flatMap((x) => xs.map((w) => String(+(x < w - 1) + 2 * +(x - 2 >= w) + 4 * +(x - 3 < w - 1)))).join("")));
+});

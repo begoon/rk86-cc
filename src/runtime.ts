@@ -298,15 +298,16 @@ __neg:
     ret`,
     },
     // copy BC bytes from DE to HL
+    // C = n % 256 and B = the number of passes of C (0 is 256), see copy() in codegen.ts
     __copy: {
         code: `
     ldax d
     mov  m, a
     inx  h
     inx  d
-    dcx  b
-    mov  a, b
-    ora  c
+    dcr  c
+    jnz  __copy
+    dcr  b
     jnz  __copy
     ret`,
     },

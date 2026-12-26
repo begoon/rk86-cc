@@ -47,3 +47,49 @@ describe("numbers and sorting", () => {
         expect(o.asm).not.toMatch(/_malloc|_qsort|_strtol/);
     });
 });
+
+test("memset, memcpy and memmove at every count around 256", () => {
+    const counts = [0, 1, 2, 255, 256, 257, 511, 512, 513];
+    expect(output(`#include <string.h>
+        char a[600], b[600];
+        unsigned sum(char *p, unsigned n) { unsigned s = 0; while (n--) s = s * 3 + *p++; return s; }
+        void main() {
+            unsigned counts[] = { ${counts} };
+            for (char k = 0; k < ${counts.length}; k++) {
+                unsigned n = counts[k], i;
+                memset(a, 0, 600);
+                memset(a + 1, 7, n);
+                printf("%u %u %u|", a[0], a[n], a[n + 1]);
+                for (i = 0; i < 600; i++) b[i] = i;
+                memcpy(a, b + 3, n);
+                printf("%u %u|", sum(a, n), a[n]);
+                for (i = 0; i < 600; i++) a[i] = i;
+                memmove(a + 5, a, n);
+                printf("%u|", sum(a, 600));
+                for (i = 0; i < 600; i++) a[i] = i;
+                memmove(a, a + 5, n);
+                printf("%u ", sum(a, 600));
+            }
+        }`)).toBe(hostOutput(counts));
+});
+
+// The same program's results, worked out here.
+function hostOutput(counts: number[]): string {
+    const sum = (p: number[], n: number, from = 0) => { let s = 0; for (let i = 0; i < n; i++) s = (s * 3 + p[from + i]) & 0xffff; return s; };
+    let out = "";
+    for (const n of counts) {
+        let a = new Array(600).fill(0);
+        for (let i = 0; i < n; i++) a[1 + i] = 7;
+        out += `${a[0]} ${a[n]} ${a[n + 1]}|`;
+        const b = Array.from({ length: 600 }, (_, i) => i & 255);
+        for (let i = 0; i < n; i++) a[i] = b[3 + i];
+        out += `${sum(a, n)} ${a[n]}|`;
+        a = Array.from({ length: 600 }, (_, i) => i & 255);
+        a.splice(5, n, ...a.slice(0, n));
+        out += `${sum(a, 600)}|`;
+        a = Array.from({ length: 600 }, (_, i) => i & 255);
+        a.splice(0, n, ...a.slice(5, 5 + n));
+        out += `${sum(a, 600)} `;
+    }
+    return out;
+}

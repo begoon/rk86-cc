@@ -2,7 +2,7 @@
 // instruction sequences, checks from their register effects which of them are
 // valid, and keeps the cheapest.
 import {
-    UINT, children, hasEffects, memOf, negated, num, range, sizeOf, symSize, type CType, type CmpOp, type Expr, type FuncType, type Stmt, type Sym,
+    UINT, binary, children, conv, hasEffects, memOf, negated, num, range, sizeOf, symSize, type CType, type CmpOp, type Expr, type FuncType, type Stmt, type Sym,
 } from "./ast.ts";
 import {
     A, ALL, ARGS, BC, CY, D, DE, E, FLAGS, HL, alui, clobbers, cost, effects, exposed, hex, immText, ins, isCondJump, jump, label, lxi, mov, mvi,
@@ -656,8 +656,14 @@ export class Gen {
         }
         const v = this.two(l, r);
         const end = jump(op === "<" ? "c" : "nc", to);
-        if (signed) return [...v, helper("__scmp"), end];
-        return [...v, mov("a", "l"), ins("sub", "e"), mov("a", "h"), ins("sbb", "d"), end];
+        const unsigned = (l: Expr, r: Expr, v = this.two(l, r)): Frag => [...v, mov("a", "l"), ins("sub", "e"), mov("a", "h"), ins("sbb", "d"), end];
+        if (!signed) return unsigned(l, r, v);
+        // Operands no lower than -k, and k small: l + k < r + k without the
+        // sign, as in x < w - 1, which becomes x + 1 < w.
+        const k = -Math.min(range(l)[0], range(r)[0]);
+        const shifted = k <= 3 && Math.max(range(l)[1], range(r)[1]) + k <= 0xffff;
+        const plus = (e: Expr) => binary("+", conv(e, UINT), num(k, UINT), UINT);
+        return this.best([[...v, helper("__scmp"), end], shifted && unsigned(plus(l), plus(r))]);
     }
 
     // ------------------------------------------------------------ effects
@@ -853,7 +859,9 @@ export class Gen {
     private copy(e: Extract<Expr, { k: "copy" }>): Frag {
         const { l, r, n } = e;
         const loop = (): Frag => {
-            const code = [...this.two(l, r), lxi("b", n), { ...helper("__copy"), extra: 48 * n }];
+            // __copy counts down C, then B passes of 256
+            const passes = (n >> 8) + (n & 255 ? 1 : 0);
+            const code = [...this.two(l, r), lxi("b", (passes << 8) | (n & 255)), { ...helper("__copy"), extra: 39 * n }];
             if (!this.allocMask) return code;
             const id = ++this.saveIds;
             return [{ op: "save", id, list: ["bc"] }, ...code, { op: "restore", id, list: ["bc"], ret: 0 }];

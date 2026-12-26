@@ -5,16 +5,22 @@ void *memcpy(void *to, const void *from, unsigned n) __naked __clobbers(a, bc, d
     asm {
         ; HL = to, DE = from, BC = n
         push h
-    next:
         mov  a, b
         ora  c
         jz   done
+        mov  a, c       ; C bytes, then B passes of 256
+        ora  a
+        jz   next
+        inr  b
+    next:
         ldax d
         mov  m, a
         inx  d
         inx  h
-        dcx  b
-        jmp  next
+        dcr  c
+        jnz  next
+        dcr  b
+        jnz  next
     done:
         pop  h
         ret
@@ -32,16 +38,22 @@ void *memmove(void *to, const void *from, unsigned n) __naked __clobbers(a, bc, 
         xchg
         dad  b
         xchg
-    next:
         mov  a, b
         ora  c
         jz   done
+        mov  a, c       ; C bytes, then B passes of 256
+        ora  a
+        jz   next
+        inr  b
+    next:
         dcx  d
         dcx  h
         ldax d
         mov  m, a
-        dcx  b
-        jmp  next
+        dcr  c
+        jnz  next
+        dcr  b
+        jnz  next
     done:
         pop  h
         ret
@@ -52,14 +64,21 @@ void *memset(void *to, char value, unsigned n) __naked __clobbers(a, bc, de) {
         ; HL = to, A = value, DE = n
         push h
         mov  c, a
-    next:
         mov  a, d
         ora  e
         jz   done
+        mov  b, e       ; E bytes, then D passes of 256
+        mov  a, e
+        ora  a
+        jz   next
+        inr  d
+    next:
         mov  m, c
         inx  h
-        dcx  d
-        jmp  next
+        dcr  b
+        jnz  next
+        dcr  d
+        jnz  next
     done:
         pop  h
         ret
