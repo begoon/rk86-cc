@@ -4,11 +4,9 @@
   "workspaces": {
     "": {
       "name": "rk86-cc",
-      "dependencies": {
-        "asm8080": "^1.0.33",
-      },
       "devDependencies": {
         "@types/bun": "latest",
+        "asm8080": "^1.0.33",
         "typescript": "^5",
       },
     },

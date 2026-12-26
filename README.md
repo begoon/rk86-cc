@@ -27,12 +27,22 @@ l_5:
 
 ## Use
 
-Needs [bun](https://bun.sh). [just](https://just.systems) is optional.
+With Node 20 or later, from npm:
+
+```bash
+npx rk86-cc hello.c         # writes hello.rk
+npx rk86 hello.rk           # the terminal emulator, needs bun
+```
+
+or `npm install -g rk86-cc`, then `cc80 hello.c`: the installed command is
+`cc80`.
+
+From the source, with [bun](https://bun.sh) and optionally
+[just](https://just.systems):
 
 ```bash
 bun install
 bun bin/rk86-cc.ts examples/hello.c -o hello.rk
-bunx rk86 hello.rk          # the terminal emulator
 ```
 
 | option | |
@@ -45,7 +55,7 @@ bunx rk86 hello.rk          # the terminal emulator
 | `--org addr`, `--stack addr` | load address (0), initial SP (7600h; 0 keeps the monitor's) |
 | `--upper` | upper-case the Latin letters in strings |
 
-`just run examples/snake.c` compiles and runs an example.
+In the source tree, `just run examples/snake.c` compiles and runs an example.
 
 ## The language
 

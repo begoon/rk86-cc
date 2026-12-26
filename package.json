@@ -3,12 +3,42 @@
   "version": "0.1.0",
   "description": "Optimizing C compiler for the Radio-86RK (Intel 8080 / KR580VM80A)",
   "license": "MIT",
+  "author": "Alexander Demin",
   "type": "module",
-  "bin": { "rk86-cc": "bin/rk86-cc.ts" },
+  "keywords": [
+    "c",
+    "compiler",
+    "rk86",
+    "radio-86rk",
+    "i8080",
+    "intel-8080",
+    "kr580vm80a",
+    "retro"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/begoon/rk86-cc.git"
+  },
+  "homepage": "https://github.com/begoon/rk86-cc#readme",
+  "bin": {
+    "cc80": "dist/cc80.js"
+  },
+  "files": [
+    "dist",
+    "lib"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
+    "build": "bun build bin/rk86-cc.ts --target=node --outfile dist/cc80.js && sed -i.bak -e '1s/.*/#!\\/usr\\/bin\\/env node/' -e '/^\\/\\/ @bun$/d' dist/cc80.js && rm dist/cc80.js.bak && chmod +x dist/cc80.js",
+    "prepack": "bun run build",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },
-  "dependencies": { "asm8080": "^1.0.33" },
-  "devDependencies": { "@types/bun": "latest", "typescript": "^5" }
+  "devDependencies": {
+    "@types/bun": "latest",
+    "asm8080": "^1.0.33",
+    "typescript": "^5"
+  }
 }

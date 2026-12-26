@@ -7,9 +7,9 @@ import pkg from "../package.json";
 import { CError, LinkError, compile } from "../src/compiler.ts";
 import { fileReader } from "../src/node.ts";
 
-const usage = `rk86-cc ${pkg.version}: C compiler for the Radio-86RK
+const usage = `cc80 ${pkg.version}: C compiler for the Radio-86RK
 
-usage: rk86-cc [options] file.c
+usage: cc80 [options] file.c
 
   -o <file>        output file; the extension picks the format:
                    .rk (default) .rkr .pki .gam .bin .asm .lst
@@ -47,7 +47,7 @@ const address = (s: string | undefined) => {
     if (s === undefined) return undefined;
     const n = /^[0-9a-f]+h$/i.test(s) ? parseInt(s, 16) : Number(s);
     if (!Number.isInteger(n) || n < 0 || n > 0xffff) {
-        console.error(`rk86-cc: bad address ${s}`);
+        console.error(`cc80: bad address ${s}`);
         process.exit(2);
     }
     return n;
@@ -69,7 +69,7 @@ try {
     else if (format === "lst") writeFileSync(target, out.listing());
     else if (["rk", "rkr", "pki", "gam", "bin"].includes(format)) writeFileSync(target, out.file(format as "rk"));
     else {
-        console.error(`rk86-cc: unknown output format: ${target}`);
+        console.error(`cc80: unknown output format: ${target}`);
         process.exit(2);
     }
     if (o.listing) writeFileSync(target.replace(/\.\w+$/, "") + ".lst", out.listing());
