@@ -168,7 +168,7 @@ function generate(seed: number, wide: boolean): { rk: string; host: string } {
         const spure = sfuncs.filter((f) => f.pure);
         if (spure.length && rnd(3) === 0) {
             const f = pick(spure);
-            const c = structCall(f, d, true);
+            const c = structCall(f, d);
             if (f.ret !== "struct") return load(c.rk, f.ret, c.host);
             const m = pick(fields);
             return load(`${c.rk}.${m}`, fieldType[m], `${c.host}.${m}`);
@@ -193,11 +193,11 @@ function generate(seed: number, wide: boolean): { rk: string; host: string } {
     };
     const structValue = (d: number, pureOnly: boolean): { rk: string; host: string } => {
         const callees = sfuncs.filter((f) => f.ret === "struct" && (f.pure || !pureOnly));
-        if (d > 0 && callees.length && rnd(3) === 0) return structCall(pick(callees), d, pureOnly);
+        if (d > 0 && callees.length && rnd(3) === 0) return structCall(pick(callees), d);
         const v = structAt(false);
         return { rk: v, host: v };
     };
-    const structCall = (f: SF, d: number, pureOnly: boolean): { rk: string; host: string } => {
+    const structCall = (f: SF, d: number): { rk: string; host: string } => {
         // the other argument may read what an impure call changes
         const a = structValue(d - 1, true);
         const x = expr(Math.max(0, d - 2));
@@ -211,7 +211,7 @@ function generate(seed: number, wide: boolean): { rk: string; host: string } {
         if (pureBody && !structs.length) return false;
         let e = structValue(2, pureBody);
         const callees = sfuncs.filter((f) => f.ret === "struct" && (f.pure || !pureBody));
-        if (callees.length && rnd(2)) e = structCall(pick(callees), 2, pureBody);
+        if (callees.length && rnd(2)) e = structCall(pick(callees), 2);
         if (rnd(4) === 0) {
             const c = cond(1);
             const other = structValue(1, pureBody);
