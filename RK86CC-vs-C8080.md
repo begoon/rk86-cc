@@ -159,7 +159,9 @@ What goes wrong in C8080, with examples to reproduce it:
 | target evaluated twice | `a[f()] += 5` | one call of `f` | two calls |
 | constant in `&&` or `\|\|` | `x && 0` | 0 | internal compiler error |
 
-They were found on 26 December 2026 and have not been reported to the author.
+They were reported to the author on 26 December 2026 as
+[alemorf/c8080#6](https://github.com/alemorf/c8080/issues/6), with two more:
+local array initializers, and function names that match Z80 registers (`hx`).
 
 rk86-cc's own record: its fuzzer (`test/fuzz.ts`) found about ten
 miscompilations during development, all fixed. The latest run, after the
