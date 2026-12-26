@@ -1,0 +1,424 @@
+// Differential fuzzer: random programs go through this compiler and through
+// the host's C compiler (with 16-bit arithmetic spelled out), and must print
+// the same.   bun test/fuzz.ts [count] [seed]
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { availableParallelism, tmpdir } from "node:os";
+import { join } from "node:path";
+import { exec } from "./util.ts";
+
+type T = "char" | "signed char" | "int" | "unsigned";
+interface E { rk: string; host: string; t: "int" | "unsigned" }
+interface V { name: string; t: T; ro?: boolean; host?: string }
+
+function generate(seed: number): { rk: string; host: string } {
+    let state = (seed * 2654435761 + 12345) >>> 0;
+    const rnd = (n: number) => {
+        state ^= state << 13; state >>>= 0;
+        state ^= state >>> 17;
+        state ^= state << 5; state >>>= 0;
+        return state % n;
+    };
+    const pick = <X>(a: readonly X[]): X => a[rnd(a.length)];
+    const types: T[] = ["char", "char", "signed char", "int", "int", "unsigned"];
+    const H: Record<T, string> = { char: "u8", "signed char": "i8", int: "i16", unsigned: "u16" };
+    let rk = "";
+    let host = "";
+    const both = (a: string, b = a) => { rk += a + "\n"; host += b + "\n"; };
+    const decl = (pre: string, t: T, rest: string) => both(`${pre}${t} ${rest}`, `${pre}${H[t]} ${rest}`);
+
+    interface F { name: string; ret: T; params: T[]; rec?: boolean; pure: boolean }
+    const funcs: F[] = [];
+    const globals: V[] = [];
+    const arrays: { name: string; t: T; n: number }[] = [];
+    let id = 0;
+    let scope: V[] = [];
+    let ptrs: { name: string; t: T }[] = [];
+    let pureBody = false; // the function being generated changes only its own variables
+
+    const constant = (): E => {
+        const v = pick([0, 1, 2, 3, 5, 7, 8, 10, 15, 16, 31, 78, 100, 127, 128, 129, 200, 254, 255, 256, 257, 300, 1000, 4095, 4096, 32767, rnd(256), rnd(32768)]);
+        if (rnd(5) === 0) return { rk: `(-${v})`, host: `((i16)-${v})`, t: "int" };
+        if (rnd(9) === 0) return { rk: `${v}u`, host: `((u16)${v})`, t: "unsigned" };
+        return { rk: `${v}`, host: `((i16)${v})`, t: "int" };
+    };
+    const load = (n: string, t: T, hn = n): E => (t === "unsigned" ? { rk: n, host: `((u16)${hn})`, t: "unsigned" } : { rk: n, host: `((i16)${hn})`, t: "int" });
+    const index = (n: number, d: number): E => {
+        const e = expr(d - 1);
+        return n === 256 ? { rk: `(char)(${e.rk})`, host: `(u8)(${e.host})`, t: "int" } : { rk: `(${e.rk} & ${n - 1})`, host: `(${e.host} & ${n - 1})`, t: "int" };
+    };
+    const lvalue = (d: number, write: boolean): { rk: string; host: string; t: T } => {
+        const k = rnd(10);
+        const own = write && pureBody;
+        const open = own ? arrays.filter((a) => a.name.startsWith("la")) : arrays;
+        if (k < 2 && open.length) {
+            const a = pick(open);
+            const i = index(a.n, d);
+            return { rk: `${a.name}[${i.rk}]`, host: `${a.name}[${i.host}]`, t: a.t };
+        }
+        if (k === 2 && ptrs.length) {
+            const p = pick(ptrs);
+            const n = rnd(3);
+            return n ? { rk: `${p.name}[${n}]`, host: `${p.name}[${n}]`, t: p.t } : { rk: `*${p.name}`, host: `*${p.name}`, t: p.t };
+        }
+        if (k === 3 && !own) {
+            const f = pick(["a", "b", "c", "d"] as const);
+            const t = ({ a: "char", b: "int", c: "signed char", d: "unsigned" } as const)[f];
+            const s = pick(["gs", "gp->", "sa"]);
+            if (s === "sa") {
+                const i = index(4, d);
+                return { rk: `sa[${i.rk}].${f}`, host: `sa[${i.host}].${f}`, t };
+            }
+            const n = s === "gs" ? `gs.${f}` : `gp->${f}`;
+            return { rk: n, host: n, t };
+        }
+        const vs = [...scope, ...(own ? [] : globals)].filter((v) => !write || !v.ro);
+        const v = rnd(3) && scope.some((x) => !write || !x.ro) ? pick(scope.filter((x) => !write || !x.ro)) : pick(vs);
+        return { rk: v.name, host: v.name, t: v.t };
+    };
+    const arith = (l: E, r: E): "int" | "unsigned" => (l.t === "unsigned" || r.t === "unsigned" ? "unsigned" : "int");
+    const C = { int: "i16", unsigned: "u16" };
+    const expr = (d: number): E => {
+        if (d <= 0) {
+            if (rnd(3) === 0) return constant();
+            const l = lvalue(0, false);
+            return load(l.rk, l.t, l.host);
+        }
+        const k = rnd(24);
+        if (k < 11) {
+            const op = pick(["+", "-", "*", "&", "|", "^", "+", "-", "&"]);
+            const l = expr(d - 1);
+            const r = expr(d - 1 - rnd(2));
+            const t = arith(l, r);
+            return { rk: `(${l.rk} ${op} ${r.rk})`, host: `((${C[t]})((u32)(${C[t]})${l.host} ${op} (u32)(${C[t]})${r.host}))`, t };
+        }
+        if (k < 13) {
+            const op = pick(["/", "%"]);
+            const l = expr(d - 1);
+            const c = rnd(2) ? constant() : undefined;
+            const x = c ?? expr(d - 1);
+            const r: E = { rk: `(${x.rk} | 1)`, host: `((${C[x.t]})(${x.host} | 1))`, t: x.t };
+            const t = arith(l, r);
+            return { rk: `(${l.rk} ${op} ${r.rk})`, host: `((${C[t]})((${C[t]})${l.host} ${op} (${C[t]})${r.host}))`, t };
+        }
+        if (k < 15) {
+            const l = expr(d - 1);
+            const op = pick(["<<", ">>"]);
+            if (rnd(4)) {
+                const n = rnd(16);
+                return { rk: `(${l.rk} ${op} ${n})`, host: `((${C[l.t]})(${op === "<<" ? "(u32)" : ""}${l.host} ${op} ${n}))`, t: l.t };
+            }
+            const r = expr(d - 1);
+            return { rk: `(${l.rk} ${op} (${r.rk} & 15))`, host: `((${C[l.t]})(${op === "<<" ? "(u32)" : ""}${l.host} ${op} (${r.host} & 15)))`, t: l.t };
+        }
+        if (k < 18) {
+            const c = cond(d - 1);
+            return { rk: c.rk, host: `((i16)${c.host})`, t: "int" };
+        }
+        if (k === 18) {
+            const e = expr(d - 1);
+            const op = pick(["-", "~"]);
+            return { rk: `(${op}${e.rk})`, host: `((${C[e.t]})(${op}${e.host}))`, t: e.t };
+        }
+        if (k === 19) {
+            const c = cond(d - 1);
+            const a = expr(d - 1);
+            const b = expr(d - 1);
+            const t = arith(a, b);
+            return { rk: `(${c.rk} ? ${a.rk} : ${b.rk})`, host: `(${c.host} ? (${C[t]})${a.host} : (${C[t]})${b.host})`, t };
+        }
+        if (k === 20 || k === 21) {
+            const t = pick(types);
+            const e = expr(d - 1);
+            return { rk: `((${t})${e.rk})`, host: `(${t === "unsigned" ? "(u16)" : `(i16)(${H[t]})`}${e.host})`, t: t === "unsigned" ? "unsigned" : "int" };
+        }
+        // C leaves the order of calls in an expression open, so only
+        // functions without side effects take part in expressions.
+        const pure = funcs.filter((f) => f.pure);
+        if (pure.length) return callOf(pick(pure), d);
+        return expr(0);
+    };
+    const callOf = (f: F, d: number): E => {
+            const args = f.params.map((_, n) => (n === 0 && f.rec ? { rk: String(rnd(5)), host: String(rnd(1) * 0), t: "int" as const } : expr(d - 1 - rnd(2))));
+            if (f.rec) args[0].host = args[0].rk;
+            const viaPtr = !f.rec && f.params.length <= 2 && rnd(4) === 0;
+            const name = viaPtr ? `(p_${f.name})` : f.name;
+            return load(`${name}(${args.map((a) => a.rk).join(", ")})`, f.ret, `${name}(${args.map((a) => a.host).join(", ")})`);
+    };
+    const cond = (d: number): { rk: string; host: string } => {
+        const k = rnd(8);
+        if (k < 5 || d <= 0) {
+            const op = pick(["==", "!=", "<", "<=", ">", ">="]);
+            const l = expr(d - 1);
+            const r = rnd(2) ? constant() : expr(d - 1);
+            const t = arith(l, r);
+            return { rk: `(${l.rk} ${op} ${r.rk})`, host: `((${C[t]})${l.host} ${op} (${C[t]})${r.host})` };
+        }
+        if (k === 5) {
+            const e = expr(d - 1);
+            return { rk: `(!${e.rk})`, host: `(!${e.host})` };
+        }
+        const op = pick(["&&", "||"]);
+        const l = cond(d - 1);
+        const r = cond(d - 1);
+        return { rk: `(${l.rk} ${op} ${r.rk})`, host: `(${l.host} ${op} ${r.host})` };
+    };
+
+    const stmt = (d: number, ind: string, ret?: T): void => {
+        const k = rnd(22);
+        if (k >= 20) {
+            const impure = pureBody ? [] : funcs.filter((f) => !f.pure);
+            if (!impure.length) return stmt(d - 1, ind, ret);
+            const e = callOf(pick(impure), 2);
+            const v = pick([...scope, ...globals].filter((x) => !x.ro));
+            return both(`${ind}${v.name} = ${e.rk};`, `${ind}${v.name} = (${H[v.t]})${e.host};`);
+        }
+        if (k < 7 || d <= 0) {
+            const l = lvalue(1, true);
+            const e = expr(1 + rnd(3));
+            return both(`${ind}${l.rk} = ${e.rk};`, `${ind}${l.host} = (${H[l.t]})${e.host};`);
+        }
+        if (k < 10) {
+            const l = lvalue(1, true);
+            const op = pick(["+", "-", "&", "|", "^", "*", "+", "-"]);
+            const e = expr(1 + rnd(2));
+            const lt = l.t === "unsigned" ? "unsigned" : "int";
+            const t = lt === "unsigned" || e.t === "unsigned" ? "unsigned" : "int";
+            // the index must be computed once and before the right side on the host too
+            return both(`${ind}${l.rk} ${op}= ${e.rk};`, `${ind}{ ${H[l.t]} *q = &${l.host}; *q = (${H[l.t]})((u32)(${C[t]})*q ${op} (u32)(${C[t]})${e.host}); }`);
+        }
+        if (k < 12) {
+            const l = lvalue(1, true);
+            const op = pick(["++", "--"]);
+            if (rnd(2)) return both(`${ind}${l.rk}${op};`, `${ind}${l.host}${op};`);
+            const u = [...scope, ...(pureBody ? [] : globals)].filter((v) => !v.ro && v.name !== l.rk && !l.rk.includes(v.name));
+            if (!u.length) return both(`${ind}${l.rk}${op};`, `${ind}${l.host}${op};`);
+            const v = pick(u);
+            return rnd(2) ? both(`${ind}${v.name} = ${l.rk}${op};`, `${ind}${v.name} = (${H[v.t]})${l.host}${op};`) : both(`${ind}${v.name} = ${op}${l.rk.replace(/^\*/, "*")};`, `${ind}${v.name} = (${H[v.t]})${op}${l.host};`);
+        }
+        if (k < 15) {
+            const c = cond(2);
+            both(`${ind}if ${c.rk} {`, `${ind}if ${c.host} {`);
+            stmt(d - 1, ind + "  ", ret);
+            if (rnd(2)) {
+                both(`${ind}} else {`);
+                stmt(d - 1, ind + "  ", ret);
+            }
+            return both(`${ind}}`);
+        }
+        if (k < 18) {
+            const name = `n${++id}`;
+            const t = pick(types.filter((x) => x !== "signed char"));
+            const n = 1 + rnd(9);
+            const form = rnd(5);
+            if (form === 4) {
+                // a pointer walk
+                const a = arrays.length ? pick(arrays) : undefined;
+                if (a) {
+                    const p = `w${id}`;
+                    decl(`${ind}for (`, a.t, `*${p} = ${a.name}; ${p} != ${a.name} + ${Math.min(n, a.n)}; ) {`);
+                    const e = expr(1);
+                    if (rnd(2) && !pureBody) both(`${ind}  *${p}++ = ${e.rk};`, `${ind}  *${p}++ = (${H[a.t]})${e.host};`);
+                    else if (pureBody) both(`${ind}  z += *${p}++;`, `${ind}  z = (u16)(z + *${p}++);`);
+                    else both(`${ind}  g_sum += *${p}++;`, `${ind}  g_sum = (u16)(g_sum + *${p}++);`);
+                    return both(`${ind}}`);
+                }
+            }
+            const head =
+                form === 0 ? `${name} = 0; ${name} < ${n}; ${name}++` : form === 1 ? `${name} = ${n}; ${name} > 0; ${name}--` : form === 2 ? `${name} = ${n}; ${name} != 0; --${name}` : `${name} = 1; ${name} <= ${n}; ${name} += 2`;
+            decl(`${ind}for (`, t, `${head}) {`);
+            scope.push({ name, t, ro: true });
+            const m = 1 + rnd(2);
+            for (let j = 0; j < m; j++) stmt(d - 1, ind + "  ", ret);
+            if (rnd(4) === 0) {
+                const c = cond(1);
+                const w = pick(["break", "continue"]);
+                both(`${ind}  if ${c.rk} ${w};`, `${ind}  if ${c.host} ${w};`);
+                stmt(0, ind + "  ", ret);
+            }
+            scope = scope.filter((v) => v.name !== name);
+            return both(`${ind}}`);
+        }
+        if (k === 18) {
+            const e = expr(1);
+            both(`${ind}switch (${e.rk} & 15) {`, `${ind}switch (${e.host} & 15) {`);
+            const used = new Set<number>();
+            const n = 1 + rnd(10);
+            for (let j = 0; j < n; j++) {
+                const v = rnd(17);
+                if (used.has(v)) continue;
+                used.add(v);
+                both(`${ind}case ${v}:`);
+                stmt(0, ind + "  ", ret);
+                if (rnd(4)) both(`${ind}  break;`);
+            }
+            if (rnd(2)) {
+                both(`${ind}default:`);
+                stmt(0, ind + "  ", ret);
+            }
+            return both(`${ind}}`);
+        }
+        if (ret && rnd(2)) {
+            const c = cond(1);
+            const e = expr(1);
+            return both(`${ind}if ${c.rk} return ${e.rk};`, `${ind}if ${c.host} return (${H[ret]})${e.host};`);
+        }
+        stmt(d - 1, ind, ret);
+    };
+
+    host += `#include <stdio.h>
+typedef unsigned char u8; typedef signed char i8; typedef short i16; typedef unsigned short u16; typedef unsigned u32;
+#define P(x) printf("%u ", (unsigned)(u16)(x))
+`;
+    rk += `#include <stdio.h>\n#define P(x) printf("%u ", (unsigned)(x))\n`;
+    both("struct S { char a; int b; signed char c; unsigned d; };", "struct S { u8 a; i16 b; i8 c; u16 d; };");
+    both("struct S gs, sa[4], *gp = &sa[1];");
+    decl("", "unsigned", "g_sum;");
+    for (let n = 0; n < 5; n++) {
+        const t = pick(types);
+        const v = rnd(120);
+        globals.push({ name: `g${n}`, t });
+        decl("", t, `g${n}${rnd(2) ? ` = ${v}` : ""};`);
+    }
+    for (let n = 0; n < 3; n++) {
+        const t = pick(types);
+        const size = pick([4, 8, 16, 256]);
+        arrays.push({ name: `arr${n}`, t, n: size });
+        const init = rnd(2) ? ` = { ${Array.from({ length: 4 }, () => rnd(100)).join(", ")} }` : "";
+        const al = size === 256 && t.includes("char") && !init && rnd(2);
+        rk += `${t} arr${n}[${size}]${al ? " __align(256)" : ""}${init};\n`;
+        host += `${H[t]} arr${n}[${size}]${init};\n`;
+    }
+    const nf = 1 + rnd(4);
+    for (let n = 0; n < nf; n++) {
+        const rec = rnd(3) === 0;
+        const ret = pick(types);
+        const params = Array.from({ length: rec ? 1 + rnd(3) : rnd(5) }, () => pick(types));
+        if (rec) params[0] = "char";
+        const f: F = { name: `f${n}`, ret, params, rec, pure: rnd(2) === 0 };
+        pureBody = f.pure;
+        const list = (m: (t: T) => string) => params.map((t, k) => `${m(t)} a${n}_${k}`).join(", ") || "void";
+        both(`${ret} f${n}(${list((t) => t)}) {`, `${H[ret]} f${n}(${list((t) => H[t])}) {`);
+        scope = params.map((t, k) => ({ name: `a${n}_${k}`, t, ro: rec && k === 0 }));
+        decl("  ", "unsigned", "z = 0;");
+        scope.push({ name: "z", t: "unsigned" });
+        const nl = rnd(4);
+        for (let k = 0; k < nl; k++) {
+            const t = pick(types);
+            const e = expr(1);
+            const name = `l${n}_${k}`;
+            both(`  ${t} ${name} = ${e.rk};`, `  ${H[t]} ${name} = (${H[t]})${e.host};`);
+            scope.push({ name, t });
+        }
+        ptrs = [];
+        const savedArrays = arrays.length;
+        if (rnd(2)) {
+            const t = pick(types);
+            const vals = Array.from({ length: 4 }, () => expr(0));
+            both(`  ${t} la${n}[4] = { ${vals.map((v) => v.rk).join(", ")} };`, `  ${H[t]} la${n}[4] = { ${vals.map((v) => `(${H[t]})${v.host}`).join(", ")} };`);
+            arrays.push({ name: `la${n}`, t, n: 4 });
+            both(`  ${t} *lp${n} = la${n};`, `  ${H[t]} *lp${n} = la${n};`);
+            ptrs.push({ name: `lp${n}`, t });
+            if (rnd(2)) both(`  lp${n}++;`);
+            // stay inside the array
+            if (rnd(2)) both(`  lp${n} = &la${n}[1];`);
+        }
+        if (rec) both(`  if (a${n}_0 == 0) return ${pick(["1", "7", "200"])};`);
+        const ns = 1 + rnd(4);
+        for (let k = 0; k < ns; k++) stmt(2, "  ", ret);
+        if (rec) {
+            const args = params.slice(1).map(() => expr(1));
+            const e = expr(1);
+            const op = pick(["+", "^", "-"]);
+            const c = load(`f${n}(a${n}_0 - 1${args.map((a) => ", " + a.rk).join("")})`, ret, `f${n}(a${n}_0 - 1${args.map((a) => ", " + a.host).join("")})`);
+            const t = arith(e, c);
+            // the call may change what e reads, so fix the order
+            both(`  { ${e.t} v = ${e.rk}; ${c.t} w = ${c.rk}; `, `  { ${C[e.t]} v = ${e.host}; ${C[c.t]} w = ${c.host}; `);
+            const z = expr(1);
+            both(`  return (v ${op} w) + ${z.rk}; }`, `  return (${H[ret]})((u32)(${C[t]})((u32)(${C[t]})v ${op} (u32)(${C[t]})w) + (u32)${z.host}); }`);
+        } else {
+            const e = expr(2);
+            both(`  return ${e.rk};`, `  return (${H[ret]})${e.host};`);
+        }
+        both("}");
+        arrays.length = savedArrays;
+        ptrs = [];
+        pureBody = false;
+        funcs.push(f);
+        if (!rec && params.length <= 2) both(`${ret} (*p_f${n})(${params.join(", ") || "void"}) = f${n};`, `${H[ret]} (*p_f${n})(${params.map((t) => H[t]).join(", ") || "void"}) = f${n};`);
+    }
+    both("void main() {", "int main() {");
+    scope = [];
+    for (let k = 0; k < 4; k++) {
+        const t = pick(types);
+        decl("  ", t, `m${k} = ${rnd(100)};`);
+        scope.push({ name: `m${k}`, t });
+    }
+    for (let k = 0; k < 7; k++) stmt(3, "  ");
+    for (const v of [...scope, ...globals]) both(`  P(${v.name});`);
+    both("  P(g_sum); P(gs.a); P(gs.b); P(gs.c); P(gs.d);");
+    both("  { int k; for (k = 0; k < 4; k++) { P(sa[k].a); P(sa[k].b); P(sa[k].c); P(sa[k].d); } }");
+    for (const a of arrays) both(`  { int k; for (k = 0; k < ${a.n}; k++) P(${a.name}[k]); }`);
+    both("}");
+    return { rk, host };
+}
+
+const count = +(process.argv[2] ?? 200);
+const seed = +(process.argv[3] ?? 1);
+// The seeds are shared out between several processes: [jobs] [job].
+const jobs = +(process.argv[4] ?? 0) || Math.min(8, Math.max(1, Math.floor(availableParallelism() / 2)));
+const job = process.argv[5];
+if (job === undefined && jobs > 1) {
+    const all = Array.from({ length: jobs }, (_, k) => Bun.spawn(["bun", import.meta.path, String(count), String(seed), String(jobs), String(k)], { stdout: "pipe", stderr: "inherit" }));
+    const texts = await Promise.all(all.map((p) => new Response(p.stdout).text()));
+    const total = [0, 0, 0];
+    for (const t of texts) {
+        const lines = t.trimEnd().split("\n");
+        const m = /^(\d+) programs compared, (\d+) differ, (\d+) too slow$/.exec(lines.pop()!);
+        if (lines.length) console.log(lines.join("\n"));
+        if (!m) console.log("a fuzzing process died"), total[1]++;
+        else [1, 2, 3].forEach((n) => (total[n - 1] += +m[n]));
+    }
+    console.log(`${total[0]} programs compared, ${total[1]} differ, ${total[2]} too slow`);
+    process.exit(total[1] ? 1 : 0);
+}
+const dir = mkdtempSync(join(tmpdir(), "rk86-cc-fuzz-"));
+let bad = 0;
+let ran = 0;
+let slow = 0;
+async function one(n: number) {
+    const { rk, host } = generate(n);
+    const base = join(dir, `p${n}`);
+    writeFileSync(base + ".c", host);
+    writeFileSync(base + ".rk.c", rk);
+    const cc = Bun.spawn(["cc", "-O1", "-w", "-fwrapv", "-o", base, base + ".c"], { stderr: "pipe" });
+    if ((await cc.exited) !== 0) {
+        console.log(`seed ${n}: the host compiler refused it: ${(await new Response(cc.stderr).text()).split("\n")[0]}`);
+        bad++;
+        return;
+    }
+    const p = Bun.spawn(["perl", "-e", "alarm 5; exec @ARGV", base], { stdout: "pipe" });
+    const want = await new Response(p.stdout).text();
+    await p.exited;
+    if (p.exitCode !== 0) return;
+    let got = "";
+    const t = performance.now();
+    try {
+        got = exec(rk, "", { stack: 0xf000 }).out;
+    } catch (e) {
+        if (String(e).includes("still running")) return void slow++;
+        got = `${(e as Error).stack?.split("\n").slice(0, 4).join("\n")}`;
+    }
+    const ms = performance.now() - t;
+    if (ms > 8000) console.log(`seed ${n}: took ${Math.round(ms)} ms`);
+    ran++;
+    if (got !== want) {
+        bad++;
+        const a = want.split(" ");
+        const b = got.split(" ");
+        const k = a.findIndex((x, i) => x !== b[i]);
+        console.log(`seed ${n}: ${base}.rk.c differs at value ${k}: want ${a[k]}, got ${got.length < 400 && !/^\d/.test(got) ? got : b[k]}`);
+    }
+}
+for (let n = seed + +(job ?? 0); n < seed + count; n += jobs) await one(n);
+console.log(`${ran} programs compared, ${bad} differ, ${slow} too slow`);
+process.exit(bad ? 1 : 0);

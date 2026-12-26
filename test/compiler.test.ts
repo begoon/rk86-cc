@@ -1,0 +1,188 @@
+import { describe, expect, test } from "bun:test";
+import { build, exec, output, value } from "./util.ts";
+
+const main = (body: string, decls = "") => output(`${decls}\nvoid main() { ${body} }`);
+
+describe("expressions", () => {
+    test.each([
+        ["1 + 2 * 3", 7], ["(5 - 8) / 2", -1], ["-7 % 3", -1], ["7 / -2", -3], ["1 << 10", 1024], ["-16 >> 2", -4], ["0xFFFF >> 12", 15],
+        ["~5", -6], ["!5", 0], ["3 > 2 ? 10 : 20", 10], ["sizeof(int)", 2], ["sizeof(char[10])", 10], ["(char)300", 44], ["(signed char)200", -56],
+        ["'A'", 65], ["0b101", 5], ["017", 15], ["1 && 0 || 1", 1], ["(1, 2, 3)", 3],
+    ])("constant %s", (e, v) => expect(value(e)).toBe(v));
+
+    test.each([
+        ["a + b", 93], ["a - b", 107], ["a * b", -700], ["a / b", -14], ["a % b", 2], ["b / 2", -3], ["b >> 1", -4], ["a << 3", 800], ["a & b", 96],
+        ["a | b", -3], ["a ^ b", -99], ["a < b", 0], ["b < a", 1], ["b < 0", 1], ["b >= 0", 0], ["u > 5", 1], ["(unsigned)b > u", 1], ["c + 1", 256],
+        ["(char)(c + 1)", 0], ["s", -3], ["s + c", 252], ["c * c", -511], ["u / 7", 5714], ["u % 7", 2], ["-a", -100], ["a == 100", 1], ["a != 100", 0],
+        ["u >> 7", 312], ["u >> 8", 156], ["a * 78", 7800], ["c >> 3", 31], ["c / 10", 25], ["c % 10", 5],
+    ])("variables %s", (e, v) => expect(value(e, "int a = 100; int b = -7; unsigned u = 40000; char c = 255; signed char s = -3;")).toBe(v));
+
+    test("signed comparison across the overflow boundary", () => {
+        expect(main(`printf("%d%d%d%d", x < y, x > y, y <= x, y >= x);`, "int x = -30000, y = 30000;")).toBe("1001");
+    });
+    test("short circuit", () => {
+        expect(main(`char a = 0; if (a && f()) putchar('x'); if (!a || f()) putchar('y');`, "char f() { putchar('!'); return 1; }")).toBe("y");
+    });
+    test("compound assignment evaluates its target once", () => {
+        expect(main(`a[f()] += 5; a[f()]++; b[f()] *= 3; printf("%d %d %d %d", n, a[1], a[2], b[3]);`, "char n; char a[4]; int b[4] = {1, 2, 3, 4}; char f() { return ++n; }")).toBe("3 5 1 12");
+    });
+});
+
+describe("statements", () => {
+    test("loops", () => {
+        expect(main(`int i; for (i = 0; i < 5; i++) { if (i == 1) continue; if (i == 4) break; printf("%d", i); } while (i--) putchar('.'); do putchar('#'); while (++i < 2);`)).toBe("023....###");
+    });
+    test("a loop that only counts runs down to zero", () => {
+        const r = exec(`#include <stdio.h>\nvoid main() { for (int i = 0; i < 10; i++) rk_putc('*'); }`);
+        expect(r.out).toBe("*".repeat(10));
+        expect(r.asm).toContain("dcr  b");
+    });
+    test("256 and more iterations", () => {
+        expect(main(`unsigned n = 0; for (int i = 0; i < 256; i++) n++; for (int i = 0; i < 300; i++) n++; for (char i = 0; i < 255; i++) n++; printf("%u", n);`)).toBe("811");
+    });
+    test("switch, dense and sparse", () => {
+        const f = `int f(int x) { switch (x) { case 0: return 10; case 1: case 2: return 12; case 3: x++; case 4: return x; case 5: return 5; case 6: return 66; case 7: return 77; default: return -1; } }
+                   int g(int x) { switch (x) { case -5: return 1; case 300: return 2; case 1000: return 3; } return 4; }`;
+        expect(main(`int i; for (i = -1; i < 9; i++) printf("%d ", f(i)); printf("%d%d%d%d", g(-5), g(300), g(1000), g(0));`, f)).toBe("-1 10 12 12 4 4 5 66 77 -1 1234");
+    });
+    test("goto", () => {
+        expect(main(`char n = 0; again: putchar('a' + n); if (++n < 3) goto again;`)).toBe("abc");
+    });
+});
+
+describe("data", () => {
+    test("structs, unions, pointers", () => {
+        const d = `struct P { char x; int y; struct { char a, b; } in[2]; }; struct P p = { 1, 2, { { 3, 4 }, { 5, 6 } } }; struct P q; union { int w; char b[2]; } u;`;
+        expect(main(`struct P *r = &q; q = p; r->y += 40; r->in[1].b++; u.w = 0x4142; printf("%d %d %d %d %c%c", q.x, r->y, q.in[1].b, p.y, u.b[0], u.b[1]);`, d)).toBe("1 42 7 2 BA");
+    });
+    test("arrays of arrays and of pointers", () => {
+        expect(main(`char i; for (i = 0; i < 3; i++) printf("%s=%d ", names[i], m[i][1]); m[2][0] = 9; printf("%d", m[2][0]);`, `const char *names[] = { "ONE", "TWO", "THREE" }; int m[3][2] = { { 1, 2 }, { 3, 4 }, { 5, 6 } };`)).toBe("ONE=2 TWO=4 THREE=6 9");
+    });
+    test("local aggregates and static locals", () => {
+        expect(main(`f(); f(); f();`, `void f() { static int n = 5; char s[] = "AB"; int v[3] = { n, 7 }; s[0] += n++; printf("%s%d%d%d ", s, v[0], v[1], v[2]); }`)).toBe("FB570 GB670 HB770 ");
+    });
+    test("function pointers", () => {
+        expect(main(`char i; for (i = 0; i < 2; i++) printf("%d ", ops[i](7, 3)); printf("%d", apply(sub, 1));`, `int add(int a, int b) { return a + b; } int sub(int a, int b) { return a - b; } int (*ops[])(int, int) = { add, sub }; int apply(int (*f)(int, int), int x) { return f(x, 10); }`)).toBe("10 4 -9");
+    });
+    test("uninitialized globals are zero", () => expect(main(`printf("%d%d%d", a, b[299], c);`, "int a; char b[300]; char c;")).toBe("000"));
+    test("page-aligned tables are indexed without arithmetic", () => {
+        const r = exec(`char t[256] __align(256); char k; char f(char i) { return t[i]; } void main() { t[7] = 5; k = f(7); }`);
+        expect(r.asm).toContain("mvi  h, HIGH(_t)");
+    });
+    test("pointer walk", () => expect(main(`char *p = s; while (*p) rk_putc(*p++ + 1); printf("%d", p - s);`, `char s[] = "HAL";`)).toBe("IBM3"));
+});
+
+describe("functions", () => {
+    test("recursion", () => {
+        expect(main(`printf("%u %d ", fact(7), fib(12)); hanoi(3, 'A', 'B', 'C');`, `unsigned fact(char n) { return n ? n * fact(n - 1) : 1; } int fib(int n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); } void hanoi(char n, char a, char b, char c) { if (!n) return; hanoi(n - 1, a, c, b); printf("%c%c ", a, c); hanoi(n - 1, b, a, c); }`)).toBe("5040 144 AC AB CB AC BA BC AC ");
+    });
+    test("recursion with local arrays and pointers to locals", () => {
+        const r = exec(`#include <stdio.h>
+            void show(unsigned n) { char d[3]; int k = n % 10; int *p = &k; d[0] = '0' + *p; d[1] = 0; if (n > 9) show(n / 10); printf("%s%d", d, *p); }
+            void main() { show(1234); }`);
+        expect(r.out).toBe("11223344");
+        expect(r.sp).toBe(0x7600);
+    });
+    test("mutual recursion", () => expect(main(`printf("%d%d", even(10), even(7));`, `char odd(char n); char even(char n) { return n ? odd(n - 1) : 1; } char odd(char n) { return n ? even(n - 1) : 0; }`)).toBe("10"));
+    test("more arguments than registers", () => expect(main(`printf("%d", f(1, 2, 3, 4, f(1, 1, 1, 1, 1)));`, `int f(int a, int b, int c, int d, int e) { return a + b * 2 + c * 3 + d * 4 + e * 5; }`)).toBe("105"));
+    test("K&R definitions", () => expect(output(`add(a, b) int a, b; { return a + b; } main() { printf("%d", add(2, 3)); }`)).toBe("5"));
+    test("register arguments go straight through", () => {
+        const o = build("int add(int a, int b) { return a + b; } int r; void main() { r = add(1, 2); }");
+        expect(o.asm).toMatch(/_add:\n    dad  d\n    ret/);
+    });
+    test("unused functions and data are left out", () => expect(build(`char big[1000] = {1}; void f() { big[0]++; } void main() { }`).code.length).toBeLessThan(12));
+    test("frames of functions that are never active together overlap", () => {
+        const f = (n: string) => `int ${n}(int a) { char b[100]; b[a] = 1; return b[a]; }`;
+        const o = build(`${f("f")} ${f("g")} int r; void main() { r = f(1) + g(2); }`);
+        expect(o.end - o.start - o.code.length).toBeLessThan(120);
+    });
+});
+
+describe("machine access", () => {
+    test("a monitor call is a register load and a CALL", () => {
+        const o = build(`#include <rk86.h>\nvoid main() { rk_putc('A'); rk_puts("B"); }`);
+        expect(o.asm).toContain("mvi  c, 41h\n    call 0F809h");
+        expect(o.asm).toMatch(/lxi  h, str_\d+\n    jmp  0F818h/);
+    });
+    test("variables stay in registers across monitor calls that keep them", () => {
+        const o = build(`#include <rk86.h>\nvoid main() { for (char c = 'A'; c <= 'Z'; c++) rk_putc(c); }`);
+        expect(o.asm).not.toContain("push b");
+        expect(o.asm).not.toContain("sta  ");
+    });
+    test("register variables", () => {
+        expect(main(`HL = 1234; DE = 4321; asm { dad d } n = HL; printf("%u ", n); C = 'x'; asm { call 0F809h } A = 5; B = A; A += B; k = A; printf("%d", k);`, "unsigned n; char k;")).toBe("5555 x10");
+    });
+    test("a routine with several results", () => {
+        expect(main(`swap(1, 2); x = HL; y = DE; if (CY) putchar('c'); printf("%d%d", x, y);`, "int x, y; void swap(int a, int b) __naked { asm { xchg / stc / ret } }")).toBe("c21");
+    });
+    test("results in other registers", () => expect(main(`printf("%u", rk_checksum(d, d + 2));`, "char d[3] = { 1, 2, 3 };")).toBe(String(((1 + 2) << 8) | 6)));
+    test("asm operands and labels", () => {
+        expect(main(`char i = 3; asm { lda {i} \n loop: mvi c, {K} \n call 0F809h \n dcr a \n jnz loop \n sta {g} } printf("%d", g);`, "enum { K = 'z' }; char g = 9;")).toBe("zzz0");
+    });
+    test("naked functions get their arguments in registers", () => {
+        const o = exec(`#include <stdio.h>\nchar hi(unsigned x) __naked { asm { mov a, h \n ret } }\nvoid main() { printf("%d", hi(0x1234)); }`);
+        expect(o.out).toBe("18");
+    });
+    test("fixed addresses", () => expect(build("char port __at(0x8001); char r; void main() { port; r = port; port = 1; }").asm.match(/8001h/g)!.length).toBe(3));
+    test("volatile memory is read every time", () => {
+        const o = build("volatile char v; char r; void main() { r = v; r = v; while (v) ; }");
+        expect(o.asm.match(/lda  _v/g)!.length).toBe(3);
+    });
+});
+
+describe("library", () => {
+    test("printf", () => {
+        expect(main(`printf("%d %5d|%05d|%u|%x|%02x|%04x|%c|%s|%6s|%%\\n", -12, -12, 42, 65535u, 0xBEE, 10, 0xAB, 'Z', "str", "pad");`)).toBe("-12   -12|00042|65535|BEE|0A|00AB|Z|str|   pad|%\r\n");
+        expect(main(`printf("%d %d %5u|%7u|%3d", a, b, c, c, a);`, "int a = -32767 - 1, b = 0; unsigned c = 123;")).toBe("-32768 0   123|    123|-32768");
+    });
+    test("strings", () => {
+        expect(main(`strcpy(b, "ABC"); strcat(b, "DEF"); memmove(b + 1, b, 4); memset(b, '-', 1); printf("%s %u %d %d %d %s", b, strlen(b), strcmp("A", "B"), strcmp("B", "A"), strcmp("A", "A"), strchr(b, 'D'));`, "#include <string.h>\nchar b[20];")).toBe("-ABCDF 6 -1 1 0 DF");
+    });
+    test("stdlib", () => {
+        expect(main(`printf("%d %d %s %s %d", atoi("-123"), atoi(" 77"), utoa(60000, b), itoa(-5, b + 10), abs(-9)); for (int i = 0; i < 500; i++) if (random(6) > 5) putchar('!');`, "#include <stdlib.h>\nchar b[20];")).toBe("-123 77 60000 -5 9");
+    });
+    test("input", () => expect(output(`char b[10]; void main() { gets_s(b, 5); printf("[%s]", b); }`, "ABX\bCDEF\r")).toBe("ABX\b \bCD\r\n[ABCD]"));
+    test("Russian text becomes KOI-7", () => {
+        expect(main(`rk_puts("ПРИВЕТ");`)).toBe("priwet");
+        expect(output(`void main() { rk_puts("abc"); }`, "", { upper: true })).toBe("ABC");
+    });
+});
+
+describe("preprocessor", () => {
+    test("macros", () => {
+        const d = `#define SQ(x) ((x) * (x))
+#define STR(x) #x
+#define CAT(a, b) a##b
+#define EACH(f, ...) f(__VA_ARGS__)
+#define SELF SELF
+int CAT(va, lue) = 3; int SELF = 4;
+#if defined(SQ) && SQ(3) == 9 && !defined(NOPE)
+#define OK 1
+#elif 1
+#error wrong
+#else
+#error wrong
+#endif`;
+        expect(main(`printf("%d%s%d%d%d", SQ(value + 1), STR(a b), OK, SELF, EACH(SQ, 2));`, d)).toBe("16a b144");
+    });
+});
+
+describe("errors", () => {
+    test.each([
+        ["void main() { x = 1; }", "1: error: x is not declared"], ["void main() { foo(); }", "foo is not declared"], ["float f; void main() {}", "floating point is not supported"],
+        ["long x; void main() {}", "long is not supported"], ["int f(int a) { return a; }\nvoid main() { f(); }", "2: error: f takes 1 argument, got 0"],
+        ["void main() { 5 = 6; }", "cannot be assigned to"], ["const int k = 1; void main() { k = 2; }", "const"], ["void f(); void main() { f(); }", "f() is declared but not defined"],
+        ["int x;", "main() is not defined"], ["void main() { break; }", "break outside a loop"], ["void main() { return 1; }", "returns no value"],
+        ["void main() { char c = \"\u4e2d\"[0]; }", "not in the RK86 character set"], ["struct S { int a; } s; void main() { s.b = 1; }", "no field b"],
+        ["void main() { int a[2]; a = 0; }", "cannot be assigned to"], ["void main() { goto x; }", "label x is not defined"], ["void main() { int a; int a; }", "already declared"],
+        ["int v; void main() { v = 1 / 0; }", "division by zero"],
+    ])("%s", (src, message) => {
+        let text = "";
+        try {
+            build(src);
+        } catch (e) {
+            text = String(e);
+        }
+        expect(text).toContain(message);
+    });
+});

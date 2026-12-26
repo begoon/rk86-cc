@@ -1,0 +1,103 @@
+# rk86-cc
+
+An optimizing C compiler for the Radio-86RK (Intel 8080 / KR580VM80A),
+written in TypeScript. It compiles one C file, with everything it
+includes, into a `.rk` file the computer can load.
+
+```c
+#include <rk86.h>
+
+void main() {
+    for (char c = 'A'; c <= 'Z'; c++) rk_putc(c);
+}
+```
+
+```asm
+_main:
+    mvi  b, 41h
+l_5:
+    mov  c, b
+    call 0F809h
+    inr  b
+    mov  a, b
+    cpi  5Bh
+    jc   l_5
+    ret
+```
+
+## Use
+
+Needs [bun](https://bun.sh). [just](https://just.systems) is optional.
+
+```bash
+bun install
+bun bin/rk86-cc.ts examples/hello.c -o hello.rk
+bunx rk86 hello.rk          # the terminal emulator
+```
+
+| option | |
+| --- | --- |
+| `-o file` | output; the extension picks `.rk .rkr .pki .gam .bin .asm .lst` |
+| `-S` | assembler source |
+| `-l` | listing next to the output |
+| `-v` | size and register use of every function |
+| `-I dir`, `-D name=value` | as usual |
+| `--org addr`, `--stack addr` | load address (0), initial SP (7600h; 0 keeps the monitor's) |
+| `--upper` | upper-case the Latin letters in strings |
+
+`just run examples/snake.c` compiles and runs an example.
+
+## The language
+
+- `char` (unsigned), `signed char`, 16-bit `int` and `unsigned`, `_Bool`,
+  pointers, arrays, `struct`, `union`, `enum`, `typedef`, function pointers.
+- All C statements, all initializers, prototypes and K&R definitions, and a
+  full preprocessor.
+- **Not supported:** `long`, `float`, bit-fields, passing or returning a
+  struct by value, defining variadic functions. `printf` needs a literal
+  format, because it is turned into direct calls at compile time.
+- Russian text in strings becomes KOI-7. Lower-case Latin codes show as
+  Cyrillic on this machine, so use upper case or `--upper`.
+
+Headers: `rk86.h` (monitor, screen, keyboard, sound), `stdio.h`,
+`stdlib.h`, `string.h`, `stdint.h`, `stddef.h`, `stdbool.h`. Functions that
+are not used take no space.
+
+## Close to the machine
+
+Monitor calls are ordinary declarations, so there are no wrappers:
+
+```c
+void rk_putc(char c __reg(c)) __at(0xF809) __clobbers();
+```
+
+| | |
+| --- | --- |
+| `__at(addr)` | a function or variable at a fixed address |
+| `__reg(r)` | the register a parameter travels in |
+| `__returns(r)` | the register the result comes back in |
+| `__clobbers(...)` | what the function destroys; the rest is known to survive |
+| `__naked` | no code around the body: it is all `asm` |
+| `__align(n)` | alignment; `char t[256] __align(256)` is indexed with no addition |
+
+The registers are variables: `A B C D E H L BC DE HL SP`, and the flags `CY`
+and `ZF`, unless the program declares something of that name.
+
+```c
+divide(50000, 77);
+q = HL;                     // right after a call: what it left there
+r = DE;
+
+C = '*';                    // right before a call or asm: loads the register
+asm { call 0F809h }
+```
+
+`asm { ... }` takes 8080 source; `{name}` in it is the address of a variable
+or the value of a constant.
+
+How it works, the calling convention and advice on writing fast code are in
+[DESIGN.md](DESIGN.md).
+
+## License
+
+[MIT](LICENSE)
