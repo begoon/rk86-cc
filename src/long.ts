@@ -195,7 +195,8 @@ class Longs {
         x = conv(this.value(x), t);
         let ok = !hasEffects(x);
         walkExpr(x, (e) => {
-            if (e.k === "deref" || (e.k === "sym" && (e.s === (dst.k === "sym" ? dst.s : undefined) || (dst.k === "deref" && (!e.s.local || this.taken.has(e.s) || sizeOf(e.s.t) > 2))))) ok = false;
+            // a comparison of longs reads them through their addresses
+            if (e.k === "deref" || e.k === "lcmp" || (e.k === "sym" && (e.s === (dst.k === "sym" ? dst.s : undefined) || (dst.k === "deref" && (!e.s.local || this.taken.has(e.s) || sizeOf(e.s.t) > 2))))) ok = false;
         });
         if (ok) return { pre: [], v: x };
         const v = this.temp(t);
@@ -291,6 +292,7 @@ class Longs {
                 if (r.v === 0) {
                     // flags & MASK looks only at the words the mask touches
                     const mask = l.k === "bin" && l.op === "&" && l.r.k === "num" ? l.r.v >>> 0 : 0xffffffff;
+                    if (mask === 0) return after(this.effects(l), num(op === "==" ? 1 : 0));
                     const { pre, at } = this.place(mask === 0xffffffff ? l : (l as Kind<"bin">).l, true);
                     const parts = [mask & 0xffff ? binary("&", lo(at), num(mask & 0xffff, UINT), UINT) : undefined, mask >>> 16 ? binary("&", hi(at), num(mask >>> 16, UINT), UINT) : undefined];
                     const [a, b] = parts.filter((x) => x !== undefined);
