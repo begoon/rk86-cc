@@ -552,9 +552,21 @@ export class Parser {
 
     // Calls sink for every scalar; returns the number of elements of an array.
     private initializer(t: CType, sink: (off: number, t: CType, e: Expr, at: Tok) => void): number {
+        // An expression read ahead for a struct member without braces: a whole
+        // struct, or else the first scalar of the member.
+        let pending: { e: Expr; at: Tok } | undefined;
         const item = (t: CType, off: number): number => {
-            const at = this.tok;
-            if (t.k === "arr") {
+            const at = pending?.at ?? this.tok;
+            if (t.k === "struct" && this.depthOfInit > 0 && !this.is("{") && this.tok.k !== "str") {
+                pending ??= { e: this.assignment(), at };
+                const e = pending.e;
+                if (e.t.k === "struct" && e.t.tag === t.tag) {
+                    pending = undefined;
+                    sink(off, t, e, at);
+                    return 1;
+                }
+            }
+            if (t.k === "arr" && !pending) {
                 const wrapped = this.is("{") && this.toks[this.p + 1].k === "str" && t.of.k === "int" && t.of.size === 1;
                 if (wrapped) this.p++;
                 if (this.tok.k === "str" && t.of.k === "int" && t.of.size === 1) {
@@ -570,15 +582,16 @@ export class Parser {
                 }
             }
             if (t.k === "arr" || t.k === "struct") {
-                const braced = this.accept("{");
+                const braced = !pending && this.accept("{");
                 if (!braced && off === 0 && this.depthOfInit === 0) this.fail("expected { in the initializer");
                 this.depthOfInit++;
                 const n = list(t, off, braced);
                 this.depthOfInit--;
                 return n;
             }
-            const braced = this.accept("{");
-            const e = this.value(this.assignment());
+            const braced = !pending && this.accept("{");
+            const e = this.value(pending?.e ?? this.assignment());
+            pending = undefined;
             if (braced) {
                 this.accept(",");
                 this.expect("}");
@@ -592,8 +605,10 @@ export class Parser {
             const count = fields ? (t.k === "struct" && t.tag.union ? 1 : fields.length) : (t as { n: number }).n;
             let n = 0;
             let max = 0;
-            while (!this.is("}")) {
-                if (braced && this.is("[") && !fields) {
+            while (pending || !this.is("}")) {
+                if (pending) {
+                    // the first member takes it
+                } else if (braced && this.is("[") && !fields) {
                     this.p++;
                     n = this.constant();
                     this.expect("]");
@@ -616,7 +631,7 @@ export class Parser {
                 n++;
                 max = Math.max(max, n);
                 if (!braced && count >= 0 && n >= count) return max;
-                if (!this.is("}")) this.expect(",");
+                if (!pending && !this.is("}")) this.expect(",");
             }
             if (braced) this.expect("}");
             return max;
@@ -700,6 +715,11 @@ export class Parser {
         const rest: Expr[] = [];
         const filled = new Set<number>();
         const n = this.initializer(s.t, (off, t, e, at) => {
+            if (t.k === "struct") {
+                rest.push(this.assignTo({ k: "sym", s, off, t }, e, at));
+                for (let k = 0; k < sizeOf(t); k++) filled.add(off + k);
+                return;
+            }
             const x = conv(e, t);
             if (x.k === "num" || (x.k === "addr" && !x.s.local)) image.push(...this.dataItem(off, t, x, at));
             else {

@@ -57,6 +57,12 @@ describe("code for structs by value", () => {
     test("a result passes straight through", () => expect(code(asm("struct P twice(struct P p) { return make(p.x * 2, p.y); }", "show(twice(make(1, 2)));"), "twice")).toMatch(/jmp\s+_make/));
 });
 
+describe("initializers", () => {
+    test("a struct member takes a struct value, or its fields without braces", () =>
+        expect(output("struct P { char x, y; }; struct M { struct P at; int k; }; struct N { struct M m; char s[3]; struct P q; }; struct P mk(char x, char y) { struct P p = { x, y }; return p; } struct P g = { 5, 6 }; int main() { struct P a = { 1, 2 }; struct M m = { mk(3, 4), 7 }, m2 = { a, 8 }, m3 = { 9, 10, 11 }; struct N n = { m, \"AB\", g }, n2 = { 1, 2, 3, 'C', 'D', 0, 4, 5 }; printf(\"%d %d %d|%d %d %d|%d %d %d|%d %d %d %s %d %d|%d %d %d %s %d %d\", m.at.x, m.at.y, m.k, m2.at.x, m2.at.y, m2.k, m3.at.x, m3.at.y, m3.k, n.m.at.x, n.m.at.y, n.m.k, n.s, n.q.x, n.q.y, n2.m.at.x, n2.m.at.y, n2.m.k, n2.s, n2.q.x, n2.q.y); return 0; }")).toBe(
+            "3 4 7|1 2 8|9 10 11|3 4 7 AB 5 6|1 2 3 CD 4 5"));
+});
+
 describe("block copies", () => {
     test("small ones are unrolled, large ones loop", () => {
         const text = build("struct S { char b[3]; } a, b; struct L { char b[40]; } c, d; int main() { struct S *p = &a; *p = b; a = b; c = d; return 0; }").asm;
