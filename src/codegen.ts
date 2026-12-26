@@ -639,6 +639,51 @@ export class Gen {
             return this.best(list);
         }
         if (op === ">" || op === "<=") return this.compare(op === ">" ? "<" : ">=", r, l, to);
+        const nine = this.byteCompare(op, l, r, to);
+        const wide = this.wideCompare(op, l, r, to, signed);
+        return nine ? this.best([nine, wide]) : wide;
+    }
+
+    // A byte plus a constant on each side, as in x < w - 1: the bytes are
+    // compared after the difference of the constants is added to the left one,
+    // and a carry out of that addition decides on its own.
+    private byteCompare(op: "<" | ">=", l: Expr, r: Expr, to: string): Frag | undefined {
+        const split = (e: Expr): { b: Expr; k: number } | undefined => {
+            if (fits8(e)) return { b: e, k: 0 };
+            const x = peel16(e);
+            if (x.k !== "bin" || (x.op !== "+" && x.op !== "-") || x.r.k !== "num" || !fits8(x.l)) return;
+            const v = (((x.r.v & 0xffff) ^ 0x8000) - 0x8000) * (x.op === "-" ? -1 : 1);
+            // exact: no value wraps around 16 bits
+            if (Math.abs(v) > 255 || (v < 0 && !(e.t.k === "int" && e.t.signed))) return;
+            return { b: x.l, k: v };
+        };
+        const a = split(l);
+        const b = split(r);
+        if (!a || !b || (a.k === 0 && b.k === 0)) return;
+        const c = a.k - b.k;
+        if (Math.abs(c) > 255) return;
+        const skip = newLabel();
+        const carry = jump("c", (c > 0) === (op === "<") ? skip : to);
+        const first: Frag = [...this.g8(a.b)];
+        if (c !== 0) first.push(alui(c > 0 ? "adi" : "sui", Math.abs(c)), carry);
+        // The carry jump leaves early: nothing may be on the stack then, as
+        // when the right byte is pushed while the left one is computed.
+        const balanced = (f: Frag | false) => {
+            if (!f) return false;
+            let depth = 0;
+            for (const i of f) {
+                if (i === carry) return depth === 0;
+                if (i.op === "push") depth++;
+                if (i.op === "pop") depth--;
+            }
+            return true;
+        };
+        const list = this.operand("cmp", first, b.b).filter(balanced);
+        if (!list.length) return;
+        return [...this.best(list), jump(op === "<" ? "c" : "nc", to), label(skip)];
+    }
+
+    private wideCompare(op: "<" | ">=", l: Expr, r: Expr, to: string, signed: boolean): Frag {
         if (r.k === "num") {
             if (signed && r.v === 0) {
                 const v = size1(peel(l)) && range(peel(l))[0] < 0 && range(l)[0] >= -128 && range(l)[1] <= 127 ? this.g8(l) : this.high(l);

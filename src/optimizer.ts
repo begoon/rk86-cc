@@ -240,15 +240,28 @@ const pairRegs: Record<string, [string, string]> = { b: ["b", "c"], d: ["d", "e"
 const newState = (): State => ({ r: Object.fromEntries(REGS.map((r) => [r, unknown()])), mem: new Map(), stack: [], cy0: false });
 const copy = (s: State): State => ({ r: { ...s.r }, mem: new Map(s.mem), stack: s.stack.slice(), z: s.z, cy0: s.cy0 });
 
+// Where two paths join. A place keeps its value when both paths agree on it;
+// otherwise places that are equal to each other on both paths, such as A and
+// the variable just stored from it in each branch, share a new value.
 function meet(x: State, y: State): State {
+    const joined = new Map<string, string>();
+    const both = (a: string, b: string) => {
+        if (a === b) return a;
+        const key = `${a} ${b}`;
+        let id = joined.get(key);
+        if (id === undefined) joined.set(key, (id = unknown()));
+        return id;
+    };
     const r: Regs = {};
-    for (const k of REGS) r[k] = x.r[k] === y.r[k] ? x.r[k] : unknown();
+    for (const k of REGS) r[k] = both(x.r[k], y.r[k]);
     const mem = new Map<string, string>();
-    for (const [k, v] of x.mem) if (y.mem.get(k) === v) mem.set(k, v);
+    for (const [k, v] of x.mem) {
+        const w = y.mem.get(k);
+        if (w !== undefined) mem.set(k, both(v, w));
+    }
     const stack: [string, string][] = [];
-    if (x.stack.length === y.stack.length)
-        x.stack.forEach((p, n) => stack.push([p[0] === y.stack[n][0] ? p[0] : unknown(), p[1] === y.stack[n][1] ? p[1] : unknown()]));
-    return { r, mem, stack, z: x.z === y.z ? x.z : undefined, cy0: x.cy0 && y.cy0 };
+    if (x.stack.length === y.stack.length) x.stack.forEach((p, n) => stack.push([both(p[0], y.stack[n][0]), both(p[1], y.stack[n][1])]));
+    return { r, mem, stack, z: x.z !== undefined && y.z !== undefined ? both(x.z, y.z) : undefined, cy0: x.cy0 && y.cy0 };
 }
 
 const byteId = (n: number) => "#" + (n & 0xff);

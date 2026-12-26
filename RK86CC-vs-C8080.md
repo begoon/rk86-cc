@@ -4,9 +4,12 @@ A comparison with [C8080](https://github.com/alemorf/c8080) by Aleksey
 Morozov, a C compiler for the 8080 written in C++. Measured on 26 December
 2026 against its commit `c1c443f` (19 July 2026), built from source, and
 rk86-cc 0.1.0; the rows of the language table for structs by value, compound
-literals, `_Static_assert` and `malloc` come from later rk86-cc.
+literals, `_Static_assert` and `malloc`, and the kernel table, come from later
+rk86-cc (`master` after 0.2.0). The C8080 side was measured again then, on
+Linux, with the same results.
 ([c8080-js](https://github.com/begoon/c8080-js), the TypeScript port of
-C8080, was not measured.)
+C8080, was not measured: it has a code generator of its own, computes `long`
+in 16 bits, and cannot assemble most of C8080's library.)
 
 ## Summary
 
@@ -86,12 +89,12 @@ matched the host's C compiler.
 | divide_plain | 57473 | 253 | 112343 | 343 | 1.95x |
 | crc16 | 72910 | 231 | 141198 | 337 | 1.94x |
 | fib_recursive (C8080 with `-S`) | 176634 | 130 | 334529 | 289 | 1.89x |
-| strings | 174417 | 331 | 252595 | 436 | 1.45x |
+| strings | 152897 | 322 | 252595 | 436 | 1.65x |
 | bubble_sort | 332951 | 283 | 480458 | 380 | 1.44x |
 | matrix_int | 129211 | 441 | 186294 | 573 | 1.44x |
+| sieve | 880983 | 230 | 1115558 | 307 | 1.27x |
 | life | 1230559 | 641 | 1523262 | 914 | 1.24x |
 | screen_fill | 789839 | 245 | 974305 | 319 | 1.23x |
-| sieve | 919233 | 232 | 1115558 | 307 | 1.21x |
 | switch_vm | 55344 | 273 | 65953 | 386 | 1.19x |
 | structs | 123119 | 347 | 135887 | 448 | 1.10x |
 
@@ -203,7 +206,7 @@ fuzzer learn to write struct assignments.
 C8080 has been used for complete programs: 2048, Color Lines, a Sokoban, Tetris
 and a file manager are among its examples, and its 2048 for the RK86 starts
 in the rk86.ru emulator. rk86-cc has the small programs in `examples/` and
-one complete game, Lantern (7.7 KB), checked there with the real monitor ROM. Neither was tested on real hardware
+one complete game, Lantern (7.6 KB), checked there with the real monitor ROM. Neither was tested on real hardware
 for this comparison.
 
 ## Method and limits

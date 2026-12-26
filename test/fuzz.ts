@@ -252,6 +252,20 @@ function generate(seed: number, wide: boolean): { rk: string; host: string } {
     };
     const cond = (d: number): { rk: string; host: string } => {
         const k = rnd(8);
+        if ((k < 5 || d <= 0) && rnd(4) === 0) {
+            // bytes plus small constants, as in x < w - 1, compared in 8 bits
+            const op = pick(["<", "<=", ">", ">="]);
+            const side = () => {
+                const e = expr(d - 1);
+                const [rt, ht] = rnd(5) ? ["unsigned char", "u8"] : ["signed char", "i8"];
+                const n = pick([0, 1, 1, 2, 3, -1, -1, -2, -3, 200, -200, 255, -255]);
+                const add = n < 0 ? ` - ${-n}` : n ? ` + ${n}` : "";
+                return { rk: `((${rt})(${e.rk})${add})`, host: `((${ht})(${e.host})${add})` };
+            };
+            const l = side();
+            const r = side();
+            return { rk: `(${l.rk} ${op} ${r.rk})`, host: `(${l.host} ${op} ${r.host})` };
+        }
         if (k < 5 || d <= 0) {
             const op = pick(["==", "!=", "<", "<=", ">", ">="]);
             const l = expr(d - 1);

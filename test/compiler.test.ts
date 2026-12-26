@@ -216,3 +216,45 @@ describe("signed comparisons of small values", () => {
     test("and gives C's results at the edges", () =>
         expect(exec(program).out).toBe(xs.flatMap((x) => xs.map((w) => String(+(x < w - 1) + 2 * +(x - 2 >= w) + 4 * +(x - 3 < w - 1)))).join("")));
 });
+
+describe("values where paths join", () => {
+    const source = `unsigned char t[4];
+void f(unsigned char c) {
+    unsigned char s;
+    if (c == 1) s = 5;
+    else if (c == 2) s = 7;
+    else s = c;
+    t[0] = s;
+}`;
+    test("a value set in every branch stays in A", () => {
+        const text = build(`${source}\nint main(void) { f(1); return t[0]; }`).asm;
+        const f = text.split(/\n(?=_\w+:)/).find((x) => x.startsWith("_f:")) ?? "";
+        expect(f).not.toMatch(/mov\s+[a-e], [a-e]|mvi\s+b|_f__s/);
+    });
+    test("and is still right", () => expect(output(`${source}\nint main(void) { f(1); printf("%d ", t[0]); f(2); printf("%d ", t[0]); f(9); printf("%d", t[0]); return 0; }`)).toBe("5 7 9"));
+});
+
+describe("bytes plus constants compared in 8 bits", () => {
+    const values = [0, 1, 2, 3, 127, 128, 253, 254, 255];
+    const forms: [string, (x: number, w: number) => boolean][] = [
+        ["x < w - 1", (x, w) => x < w - 1], ["x >= w - 1", (x, w) => x >= w - 1], ["x > w - 1", (x, w) => x > w - 1], ["x <= w - 1", (x, w) => x <= w - 1],
+        ["x + 1 < w", (x, w) => x + 1 < w], ["x - 1 < w", (x, w) => x - 1 < w], ["x + 2 < w + 1", (x, w) => x + 2 < w + 1], ["x - 3 >= w - 1", (x, w) => x - 3 >= w - 1],
+        ["x + 200 < w", (x, w) => x + 200 < w], ["x < w - 255", (x, w) => x < w - 255], ["x + 3 > w", (x, w) => x + 3 > w], ["x - 2 <= w + 2", (x, w) => x - 2 <= w + 2],
+    ];
+    test.each(forms)("%s", (form, want) => {
+        const list = values.join(", ");
+        const got = output(`unsigned char v[] = { ${list} };
+int main(void) { unsigned char i, j; for (i = 0; i < ${values.length}; i++) for (j = 0; j < ${values.length}; j++) { unsigned char x = v[i], w = v[j]; putchar(${form} ? '1' : '0'); } return 0; }`);
+        expect(got).toBe(values.flatMap((x) => values.map((w) => (want(x, w) ? "1" : "0"))).join(""));
+    });
+    test("with the right byte saved on the stack meanwhile", () =>
+        expect(output(`signed char arr0[8]; signed char arr2[256] __align(256);
+unsigned f(unsigned l, int n) { return ((unsigned char)((arr2[(char)(arr0[(l & 7)])] | n)) - 1) >= ((unsigned char)((l >> 1)) + 1); }
+int main(void) { unsigned k; for (k = 0; k < 6; k++) putchar('0' + f(0xF000, k)); arr2[0] = 3; for (k = 0; k < 6; k++) putchar('0' + f(0xF000, k)); return 0; }`)).toBe("001111111111"));
+    test("x < w - 1 needs no 16-bit subtraction", () => {
+        const text = build("unsigned char w; unsigned char f(unsigned char x) { return x < w - 1; }\nint main(void) { return f(1); }").asm;
+        const f = text.split(/\n(?=_\w+:)/).find((x) => x.startsWith("_f:")) ?? "";
+        expect(f).not.toMatch(/sbb/);
+        expect(f).toMatch(/adi\s+1/);
+    });
+});
