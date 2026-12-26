@@ -47,44 +47,72 @@ __mul_byte:
     __udiv: {
         code: `
     push b
-    mov  b, d
+    mov  a, d
+    ora  a
+    jnz  @wide
+    ; a divisor below 256: the remainder fits in A
     mov  c, e
-    lxi  d, 0
-    mvi  a, 16
-    inr  h
-    dcr  h
-    jnz  @next
+    mov  a, h
+    cmp  c
+    mvi  b, 8
+    jc   @short     ; the high byte of the quotient is 0
+    mvi  b, 16
+    xra  a
+    jmp  @next
+@short:
     mov  h, l
     mov  l, d
-    mvi  a, 8
 @next:
-    push psw
     dad  h
-    mov  a, e
     ral
-    mov  e, a
-    mov  a, d
-    ral
-    mov  d, a
     jc   @fits
-    mov  a, e
-    sub  c
-    mov  a, d
-    sbb  b
+    cmp  c
     jc   @skip
 @fits:
-    mov  a, e
     sub  c
-    mov  e, a
-    mov  a, d
-    sbb  b
-    mov  d, a
     inr  l
 @skip:
-    pop  psw
-    dcr  a
+    dcr  b
     jnz  @next
+    mov  e, a
     pop  b
+    ret
+    ; a divisor from 256: the quotient fits in 8 bits
+@wide:
+    xra  a
+    sub  e
+    mov  c, a
+    mvi  a, 0
+    sbb  d
+    mov  b, a
+    mov  a, l
+    mov  l, h
+    mvi  h, 0
+    call @four
+    call @four
+    xchg
+    mov  l, a
+    mvi  h, 0
+    pop  b
+    ret
+@four:
+    call @two
+@two:
+    call @one
+@one:
+    dad  h          ; HL is the remainder, A the dividend and the quotient
+    add  a
+    jnc  @even
+    inx  h
+@even:
+    mov  d, h
+    mov  e, l
+    dad  b
+    jc   @one1
+    xchg
+    ret
+@one1:
+    inr  a
     ret`,
     },
     // HL = HL / DE, signed

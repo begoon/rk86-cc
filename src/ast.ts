@@ -115,6 +115,7 @@ export type Expr = { t: CType } & (
     | { k: "inc"; l: Expr; d: number; post: boolean }
     | { k: "call"; f?: Sym; p?: Expr; ft: FuncType; args: Expr[] }
     | { k: "copy"; l: Expr; r: Expr; n: number } // memcpy between addresses
+    | { k: "divmod"; l: Expr; r: Expr; q: Expr; m: Expr } // q = l / r and m = l % r, unsigned; made by lower.ts
 );
 
 export type Stmt =
@@ -207,6 +208,7 @@ export function children(e: Expr): Expr[] {
         case "bin": case "cmp": case "land": case "lor": case "comma": case "assign": case "rmw": case "copy": return [e.l, e.r];
         case "neg": case "not": case "lnot": case "cast": return [e.e];
         case "sel": return [e.c, e.a, e.b];
+        case "divmod": return [e.l, e.r, e.q, e.m];
         case "inc": return [e.l];
         case "call": return e.p ? [e.p, ...e.args] : e.args;
         default: return [];
@@ -220,6 +222,7 @@ export function mapExpr(e: Expr, f: (e: Expr) => Expr): Expr {
         case "bin": case "cmp": case "land": case "lor": case "comma": case "assign": case "rmw": case "copy": n = { ...e, l: m(e.l), r: m(e.r) }; break;
         case "neg": case "not": case "lnot": case "cast": n = { ...e, e: m(e.e) }; break;
         case "sel": n = { ...e, c: m(e.c), a: m(e.a), b: m(e.b) }; break;
+        case "divmod": n = { ...e, l: m(e.l), r: m(e.r), q: m(e.q), m: m(e.m) }; break;
         case "inc": n = { ...e, l: m(e.l) }; break;
         case "call": n = { ...e, p: e.p && m(e.p), args: e.args.map(m) }; break;
         default: n = { ...e };
@@ -260,7 +263,7 @@ export function mapStmt(s: Stmt, f: (e: Expr) => Expr): Stmt {
         default: return s;
     }
 }
-const effectful = new Set(["assign", "rmw", "inc", "call", "copy"]);
+const effectful = new Set(["assign", "rmw", "inc", "call", "copy", "divmod"]);
 export function hasEffects(e: Expr): boolean {
     // Reading a volatile object or a hardware register is an effect.
     if (e.k === "sym" && (e.t.vol || (e.s.at !== undefined && isScalar(e.s.t)))) return true;

@@ -78,7 +78,9 @@ costed, with loops weighted, and the cheapest is kept.
 - Give 256-byte tables `__align(256)`.
 - Put the busiest function's arguments in the order that suits its body: the
   first word is already in HL.
-- `v / 8` and `v % 8` are cheap for unsigned `v`; other divisions call a loop.
+- `v / 8` and `v % 8` are cheap for unsigned `v`; other divisions call a loop,
+  fastest when the divisor is below 256. Keep `n % k` and `n / k` in
+  neighbouring statements, on unsigned locals: they then share one division.
 - `-v` shows which variables got registers.
 
 ## Tests

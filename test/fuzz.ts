@@ -164,7 +164,26 @@ function generate(seed: number): { rk: string; host: string } {
     };
 
     const stmt = (d: number, ind: string, ret?: T): void => {
-        const k = rnd(22);
+        const k = rnd(24);
+        if (k >= 22) {
+            // n % k beside n / k, in either order, with and without reuse of n
+            const vs = [...scope, ...(pureBody ? [] : globals)].filter((x) => !x.ro);
+            const own = scope.filter((x) => !x.ro);
+            const n = pick(own.length ? own : vs);
+            const q = rnd(2) ? n : pick(vs);
+            const m = pick(vs);
+            const by = pick(["3", "7u", "10", "10u", "200", "255u", "256u", "300u", "1000", "40000u"]);
+            const u = by.endsWith("u") || n.t === "unsigned";
+            const part = (op: string) => [`${n.name} ${op} ${by}`, u ? `(u16)${n.name} ${op} ${by}` : `(i16)${n.name} ${op} ${by}`];
+            const [dr, dh] = part("/");
+            const [mr, mh] = part("%");
+            const set = (v: V, r: string, h: string) => both(`${ind}${v.name} = ${r};`, `${ind}${v.name} = (${H[v.t]})(${h});`);
+            const div = () => set(q, dr, dh);
+            const mod = () => (rnd(2) ? set(m, mr, mh) : both(`${ind}${m.name} += ${mr};`, `${ind}${m.name} = (${H[m.t]})(${m.name} + (${mh}));`));
+            if (rnd(3)) mod(), div();
+            else div(), mod();
+            return;
+        }
         if (k >= 20) {
             const impure = pureBody ? [] : funcs.filter((f) => !f.pure);
             if (!impure.length) return stmt(d - 1, ind, ret);

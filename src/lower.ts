@@ -1,7 +1,7 @@
 // Whole-program analysis and tree rewriting between the parser and code
 // generation: call graph, recursion, escaping locals, loop counters.
 import {
-    UINT, binary, children, conv, hasEffects, mapExpr, mapStmt, num, sizeOf, walkExpr, walkStmt, type CType, type Expr, type FuncDef, type Stmt, type Sym,
+    UINT, binary, children, conv, hasEffects, mapExpr, mapStmt, num, range, sizeOf, walkExpr, walkStmt, type CType, type Expr, type FuncDef, type Stmt, type Sym,
 } from "./ast.ts";
 import type { Unit } from "./parser.ts";
 
@@ -22,6 +22,7 @@ export interface Program {
 
 export class LinkError extends Error {}
 
+const BYTE: CType = { k: "int", size: 1, signed: false };
 const isCallTo = (e: Expr) => (e.k === "call" ? e.f : undefined);
 
 function mentions(e: Expr | Stmt | undefined, s: Sym): boolean {
@@ -168,6 +169,73 @@ function compound(e: Expr, temp: (t: CType) => Sym): Expr {
     return done({ k: "assign", t: l.t, l, r: conv(binary(e.op, conv(clone(l), e.ct), e.r, e.ct), l.t) });
 }
 
+// n / k and n % k in neighbouring statements take one division:
+//     d[i++] = n % 10 + '0'; n /= 10;      or      q = n / 10; r = n % 10;
+// becomes "q = n / k, t = n % k" and the other statement using t.
+function joinDivisions(f: FuncInfo, unit: Unit) {
+    const bare = (e: Expr): Expr => {
+        while (e.k === "cast" && e.t.k === "int" && !e.t.bool && range(e.e)[0] >= range(e)[0] && range(e.e)[1] <= range(e)[1]) e = e.e;
+        return e;
+    };
+    const own = (e: Expr) => e.k === "sym" && e.off === 0 && !!e.s.local && !e.s.escaped && !e.s.t.vol && e.s.t.k === "int" && !e.s.t.bool;
+    const same = (a: Expr, b: Expr) => (a.k === "num" && b.k === "num" ? a.v === b.v : a.k === "sym" && b.k === "sym" && a.s === b.s);
+    const join = (div: Stmt, use: Stmt, divFirst: boolean): Stmt | undefined => {
+        if (div.k !== "expr" || div.e.k !== "assign" || (use.k !== "expr" && (use.k !== "return" || !divFirst)) || !use.e) return;
+        const q = div.e.l;
+        let d = div.e.r;
+        while (d.k === "cast" && d.t.k === "int" && !d.t.bool) d = d.e;
+        if (!own(q) || q.k !== "sym" || q.s.narrow !== undefined || d.k !== "bin" || d.op !== "/") return;
+        const { l, r } = d;
+        if (range(l)[0] < 0 && !(l.t.k === "int" && !l.t.signed)) return;
+        if (range(r)[0] < 0 || !own(bare(l)) || (r.k !== "num" && !own(bare(r)))) return;
+        const n = bare(l);
+        const k = bare(r);
+        if (divFirst && (same(q, n) || same(q, k))) return;
+        const small = range(r)[1] <= 255;
+        let t: Sym | undefined;
+        const code = mapExpr(use.e, (e) => {
+            if (e.k !== "bin" || e.op !== "%" || !same(bare(e.l), n) || !same(bare(e.r), k)) return e;
+            if (range(e.l)[0] < 0 || range(e.r)[0] < 0) return e;
+            t ??= newTemp(f, unit, small ? BYTE : UINT);
+            return conv({ k: "sym", s: t, off: 0, t: t.t }, e.t);
+        });
+        if (!t) return;
+        // The division moves in front of the other statement, which therefore
+        // must not touch the quotient or change the operands.
+        const changed = (s: Sym) => {
+            let hit = false;
+            walkExpr(code, (e) => {
+                if ((e.k === "assign" || e.k === "inc" || e.k === "rmw") && e.l.k === "sym" && e.l.s === s) hit = true;
+            });
+            return hit;
+        };
+        if (mentions(code, q.s) || (n.k === "sym" && changed(n.s)) || (k.k === "sym" && changed(k.s))) {
+            f.def.locals = f.def.locals.filter((s) => s !== t);
+            return;
+        }
+        const m: Expr = { k: "sym", s: t, off: 0, t: t.t };
+        return { k: "block", list: [{ k: "expr", e: { k: "divmod", l, r, q, m, t: UINT } }, { ...use, e: code } as Stmt] };
+    };
+    const visit = (s: Stmt): Stmt => {
+        switch (s.k) {
+            case "if": return { ...s, a: visit(s.a), b: s.b && visit(s.b) };
+            case "while": case "do": case "for": case "switch": return { ...s, body: visit(s.body) };
+            case "block": {
+                const list: Stmt[] = [];
+                for (const x of s.list) {
+                    const last = list.at(-1);
+                    const joined = last && (join(x, last, false) ?? join(last, x, true));
+                    if (joined) list[list.length - 1] = joined;
+                    else list.push(visit(x));
+                }
+                return { ...s, list };
+            }
+            default: return s;
+        }
+    };
+    f.def.body = visit(f.def.body);
+}
+
 // ---------------------------------------------------------------- the program
 
 export function lower(unit: Unit, entry = "main"): Program {
@@ -233,6 +301,7 @@ export function lower(unit: Unit, entry = "main"): Program {
         );
     }
     for (const f of infos.values()) {
+        joinDivisions(f, unit);
         for (const g of [...f.calls]) if (!infos.has(g)) f.calls.delete(g);
         // A call through a pointer may reach any function whose address is taken.
         if (f.indirect) for (const g of taken) if (infos.has(g)) f.calls.add(g);

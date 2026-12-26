@@ -54,9 +54,9 @@ const ALU: Record<string, { reg: string; imm: string; comm: boolean }> = {
 const helperInfo: Record<string, { uses: number; defs: number; extra: number }> = {
     __mul: { uses: HL | DE, defs: A | HL | FLAGS, extra: 500 },
     __mul8: { uses: A | DE, defs: A | DE | HL | FLAGS, extra: 300 },
-    __udiv: { uses: HL | DE, defs: A | DE | HL | FLAGS, extra: 1500 },
-    __sdiv: { uses: HL | DE, defs: A | DE | HL | FLAGS, extra: 1600 },
-    __smod: { uses: HL | DE, defs: A | DE | HL | FLAGS, extra: 1600 },
+    __udiv: { uses: HL | DE, defs: A | DE | HL | FLAGS, extra: 750 },
+    __sdiv: { uses: HL | DE, defs: A | DE | HL | FLAGS, extra: 850 },
+    __smod: { uses: HL | DE, defs: A | DE | HL | FLAGS, extra: 850 },
     __div8: { uses: A | E, defs: A | D | FLAGS, extra: 400 },
     __shl: { uses: HL | A, defs: A | HL | FLAGS, extra: 80 },
     __shr: { uses: HL | A, defs: A | HL | E | FLAGS, extra: 200 },
@@ -189,7 +189,7 @@ export class Gen {
             case "inc": return this.inc(e, 1);
             case "rmw": return this.rmw(e);
             case "call": return [...this.call(e), ...this.result(e, 1)];
-            case "copy": return this.fail("a struct value is used");
+            case "copy": case "divmod": return this.fail("a struct value is used");
         }
     }
 
@@ -378,7 +378,7 @@ export class Gen {
             case "inc": return this.inc(e, 2);
             case "rmw": return this.fail("internal error: word rmw");
             case "call": return [...this.call(e), ...this.result(e, 2)];
-            case "copy": return this.fail("a struct value is used");
+            case "copy": case "divmod": return this.fail("a struct value is used");
             case "bin": {
                 const list = this.wordBin(e);
                 if (fits8(e) && this.byteWise(e)) list.push([...this.g8(e), mov("l", "a"), mvi("h", 0)]);
@@ -643,6 +643,7 @@ export class Gen {
             case "rmw": return this.rmw(e);
             case "call": return this.call(e);
             case "copy": return this.copy(e);
+            case "divmod": return this.divmod(e);
             case "comma": return [...this.void(e.l), ...this.void(e.r)];
             case "cast": return this.void(e.e);
             case "sel": return this.select(e, (x) => this.void(x));
@@ -655,6 +656,20 @@ export class Gen {
         if (!hasEffects(e)) return [];
         if (e.k === "sym" || (e.k === "deref" && e.t.vol)) return size1(e) ? this.g8(e) : this.g16(e);
         return children(e).flatMap((x) => this.void(x));
+    }
+
+    // One division for both results.
+    private divmod(e: Extract<Expr, { k: "divmod" }>): Frag {
+        // Stores A (byte) or HL (word) without touching D and E.
+        const put = (to: Expr, byte: boolean): Frag => {
+            if (to.k !== "sym") return this.fail("internal error: divmod target");
+            const home = this.home(to);
+            if (size1(to)) return [...(byte ? [] : [mov("a", "l")]), home ? mov(home, "a") : { op: "sta", mem: this.mem(to) }];
+            if (home) return byte ? [mov("c", "a"), mvi("b", 0)] : [mov("b", "h"), mov("c", "l")];
+            return [...(byte ? [mov("l", "a"), mvi("h", 0)] : []), { op: "shld", mem: this.mem(to) }];
+        };
+        if (fits8(e.l) && fits8(e.r)) return [...this.pairAE(e.l, e.r), helper("__div8"), ...put(e.q, true), mov("a", "d"), ...put(e.m, true)];
+        return [...this.two(e.l, e.r), helper("__udiv"), ...put(e.q, false), ...(size1(e.m) ? [mov("a", "e"), ...put(e.m, true)] : [ins("xchg"), ...put(e.m, false)])];
     }
 
     private assign(e: Extract<Expr, { k: "assign" }>, want: 0 | 1 | 2): Frag {
@@ -936,7 +951,7 @@ export class Gen {
         throw new RejectAlloc();
     }
     private changesBC(e: Expr): boolean {
-        return ((e.k === "assign" || e.k === "inc" || e.k === "rmw") && this.home(e.l) !== undefined) || children(e).some((x) => this.changesBC(x));
+        return ((e.k === "assign" || e.k === "inc" || e.k === "rmw") && this.home(e.l) !== undefined) || (e.k === "divmod" && !!(this.home(e.q) ?? this.home(e.m))) || children(e).some((x) => this.changesBC(x));
     }
 
     // ------------------------------------------------------------ statements
