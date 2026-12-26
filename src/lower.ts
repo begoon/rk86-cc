@@ -1,7 +1,7 @@
 // Whole-program analysis and tree rewriting between the parser and code
 // generation: call graph, recursion, escaping locals, loop counters.
 import {
-    UINT, binary, children, conv, hasEffects, mapExpr, mapStmt, num, range, sizeOf, walkExpr, walkStmt, type CType, type Expr, type FuncDef, type Stmt, type Sym,
+    INT, LONG, UINT, ULONG, binary, isLong, isSigned, children, conv, hasEffects, mapExpr, mapStmt, num, range, sizeOf, walkExpr, walkStmt, type CType, type Expr, type FuncDef, type Stmt, type Sym,
 } from "./ast.ts";
 import { lowerLongs } from "./long.ts";
 import { lowerStructs } from "./struct.ts";
@@ -191,32 +191,43 @@ function compound(e: Expr, temp: (t: CType) => Sym): Expr {
 
 // n / k and n % k in neighbouring statements take one division:
 //     d[i++] = n % 10 + '0'; n /= 10;      or      q = n / 10; r = n % 10;
-// becomes "q = n / k, t = n % k" and the other statement using t.
-function joinDivisions(f: FuncInfo, unit: Unit) {
+// becomes "q = n / k, t = n % k" and the other statement using t. With wide,
+// before long.ts, it joins divisions of longs.
+function joinDivisions(f: FuncInfo, unit: Unit, wide = false) {
     const bare = (e: Expr): Expr => {
         while (e.k === "cast" && e.t.k === "int" && !e.t.bool && range(e.e)[0] >= range(e)[0] && range(e.e)[1] <= range(e)[1]) e = e.e;
         return e;
     };
-    const own = (e: Expr) => e.k === "sym" && e.off === 0 && !!e.s.local && !e.s.escaped && !e.s.t.vol && e.s.t.k === "int" && !e.s.t.bool;
+    // before long.ts "escaped" is not known yet
+    const taken = new Set<Sym>();
+    if (wide) walkStmt(f.def.body, (e) => void (e.k === "addr" && taken.add(e.s)));
+    const own = (e: Expr) => e.k === "sym" && e.off === 0 && !!e.s.local && !e.s.escaped && !taken.has(e.s) && !e.s.t.vol && e.s.t.k === "int" && !e.s.t.bool;
     const same = (a: Expr, b: Expr) => (a.k === "num" && b.k === "num" ? a.v === b.v : a.k === "sym" && b.k === "sym" && a.s === b.s);
     const join = (div: Stmt, use: Stmt, divFirst: boolean): Stmt | undefined => {
-        if (div.k !== "expr" || div.e.k !== "assign" || (use.k !== "expr" && (use.k !== "return" || !divFirst)) || !use.e) return;
-        const q = div.e.l;
-        let d = div.e.r;
-        while (d.k === "cast" && d.t.k === "int" && !d.t.bool) d = d.e;
+        if (div.k !== "expr" || (use.k !== "expr" && (use.k !== "return" || !divFirst)) || !use.e) return;
+        // n /= k is still an rmw before long.ts
+        const rmw = wide && div.e.k === "rmw" && div.e.op === "/";
+        if (div.e.k !== "assign" && !rmw) return;
+        const q = (div.e as Extract<Expr, { k: "assign" | "rmw" }>).l;
+        let d: Expr = rmw ? { k: "bin", op: "/", l: q, r: (div.e as Extract<Expr, { k: "rmw" }>).r, t: (div.e as Extract<Expr, { k: "rmw" }>).ct } : (div.e as Extract<Expr, { k: "assign" }>).r;
+        while (!wide && d.k === "cast" && d.t.k === "int" && !d.t.bool) d = d.e;
         if (!own(q) || q.k !== "sym" || q.s.narrow !== undefined || d.k !== "bin" || d.op !== "/") return;
+        if (wide && !(isLong(d.t) && isLong(q.t) && isSigned(q.t) === isSigned(d.t))) return;
         const { l, r } = d;
-        if (range(l)[0] < 0 && !(l.t.k === "int" && !l.t.signed)) return;
-        if (range(r)[0] < 0 || !own(bare(l)) || (r.k !== "num" && !own(bare(r)))) return;
+        // Signs matter only where an operand may be negative.
+        const signed = d.t.k === "int" && d.t.signed && d.t.size === (wide ? 4 : 2) && (range(l)[0] < 0 || range(r)[0] < 0);
+        if (!signed && (range(l)[0] < 0 && !(l.t.k === "int" && !l.t.signed))) return;
+        if ((!signed && range(r)[0] < 0) || !own(bare(l)) || (r.k !== "num" && !own(bare(r)))) return;
         const n = bare(l);
         const k = bare(r);
         if (divFirst && (same(q, n) || same(q, k))) return;
-        const small = range(r)[1] <= 255;
+        const small = !wide && !signed && range(r)[1] <= 255;
         let t: Sym | undefined;
         const code = mapExpr(use.e, (e) => {
             if (e.k !== "bin" || e.op !== "%" || !same(bare(e.l), n) || !same(bare(e.r), k)) return e;
-            if (range(e.l)[0] < 0 || range(e.r)[0] < 0) return e;
-            t ??= newTemp(f, unit, small ? BYTE : UINT);
+            if (wide !== isLong(e.t)) return e;
+            if (signed ? !(e.t.k === "int" && e.t.signed && e.t.size === (wide ? 4 : 2)) : range(e.l)[0] < 0 || range(e.r)[0] < 0) return e;
+            t ??= newTemp(f, unit, wide ? (signed ? LONG : ULONG) : signed ? INT : small ? BYTE : UINT);
             return conv({ k: "sym", s: t, off: 0, t: t.t }, e.t);
         });
         if (!t) return;
@@ -235,7 +246,7 @@ function joinDivisions(f: FuncInfo, unit: Unit) {
             return;
         }
         const m: Expr = { k: "sym", s: t, off: 0, t: t.t };
-        return { k: "block", list: [{ k: "expr", e: { k: "divmod", l, r, q, m, t: UINT } }, { ...use, e: code } as Stmt] };
+        return { k: "block", list: [{ k: "expr", e: { k: "divmod", l, r, q, m, signed, t: UINT } }, { ...use, e: code } as Stmt] };
     };
     const visit = (s: Stmt): Stmt => {
         switch (s.k) {
@@ -288,6 +299,7 @@ export function lower(unit: Unit, entry = "main"): Program {
         infos.set(s, info);
         def.body = simplifyStmt(foldFeature(def.body, unit));
         lowerStructs(def, unit, (t) => newTemp(info, unit, t));
+        joinDivisions(info, unit, true);
         lowerLongs(def, unit, (t) => newTemp(info, unit, t));
         narrowCounters(def);
         def.body = mapStmt(def.body, (e) => compound(e, (t) => newTemp(info, unit, t)));

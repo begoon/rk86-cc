@@ -122,7 +122,7 @@ memory back, so the stack can use it again.
   first word is already in HL.
 - `v / 8` and `v % 8` are cheap for unsigned `v`; other divisions call a loop,
   fastest when the divisor is below 256. Keep `n % k` and `n / k` in
-  neighbouring statements, on unsigned locals: they then share one division.
+  neighbouring statements, on locals (signed, unsigned or long): they then share one division.
 - A 32-bit division takes 1200 to 4500 T-states, a multiplication about 2500.
   Keep operands in ints and write `(long)a * b` where they fit.
 - `-v` shows which variables got registers.

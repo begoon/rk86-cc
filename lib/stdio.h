@@ -205,6 +205,44 @@ const char *__pf_from;
 va_list __pf_ap;
 
 char __pf_next(void) { return *__pf_from++; }
+#define __pf_digit(d) ((d) < 10 ? (d) + '0' : (d) + ('A' - 10))
+// *n /= base in place, a byte at a time from the top; returns the remainder.
+char __pf_ldiv(unsigned long *n __reg(hl), char base __reg(e)) __naked __clobbers(a, bc, d, hl) {
+    asm {
+        lxi  b, 3
+        dad  b          ; the high byte
+        mvi  d, 0       ; the remainder
+        mvi  b, 4
+    byte:
+        push h
+        mov  l, m
+        mov  h, d
+        mvi  c, 8
+    bit:
+        dad  h          ; remainder:byte <<= 1
+        jc   take
+        mov  a, h
+        cmp  e
+        jc   skip
+    take:
+        mov  a, h
+        sub  e
+        mov  h, a
+        inr  l          ; a bit of the quotient
+    skip:
+        dcr  c
+        jnz  bit
+        mov  d, h
+        mov  a, l
+        pop  h
+        mov  m, a
+        dcx  h
+        dcr  b
+        jnz  byte
+        mov  a, d
+        ret
+    }
+}
 int __pf_arg(void) { return va_arg(__pf_ap, int); }
 
 // A width or a precision that starts at the last character read.
@@ -277,29 +315,31 @@ int __pf_format(const char *f, va_list ap) {
         if (base) {
             char *to = text + sizeof(text);
             char is_signed = c == 'd' || c == 'i';
-            if (__long_format && big) {
-                unsigned long l = va_arg(__pf_ap, unsigned long);
+            if (__long_format) {
+                // every number in 32 bits: no 16-bit division needed
+                unsigned long l;
+                if (big) l = va_arg(__pf_ap, unsigned long);
+                else if (is_signed) l = (long)__pf_arg();
+                else l = (unsigned)__pf_arg();
                 if (is_signed && (long)l < 0) {
                     l = -l;
                     sign = '-';
                 }
-                while (l > 65535) {
-                    char d = l % base;
-                    l /= base;
-                    *--to = d < 10 ? d + '0' : d + ('A' - 10);
+                while (l) {
+                    char d = __pf_ldiv(&l, base);
+                    *--to = __pf_digit(d);
                 }
-                n = l;
             } else {
                 n = __pf_arg();
                 if (is_signed && (int)n < 0) {
                     n = -n;
                     sign = '-';
                 }
-            }
-            while (n) {
-                char d = n % base;
-                n /= base;
-                *--to = d < 10 ? d + '0' : d + ('A' - 10);
+                while (n) {
+                    char d = n % base;
+                    n /= base;
+                    *--to = __pf_digit(d);
+                }
             }
             if (!is_signed) sign = 0;
             s = to;

@@ -58,6 +58,7 @@ const helperInfo: Record<string, { uses: number; defs: number; extra: number }> 
     __udiv: { uses: HL | DE, defs: A | DE | HL | FLAGS, extra: 750 },
     __sdiv: { uses: HL | DE, defs: A | DE | HL | FLAGS, extra: 850 },
     __smod: { uses: HL | DE, defs: A | DE | HL | FLAGS, extra: 850 },
+    __sdivmod: { uses: HL | DE, defs: A | DE | HL | FLAGS, extra: 900 },
     __div8: { uses: A | E, defs: A | D | FLAGS, extra: 400 },
     __shl: { uses: HL | A, defs: A | HL | FLAGS, extra: 80 },
     __shr: { uses: HL | A, defs: A | HL | E | FLAGS, extra: 200 },
@@ -75,6 +76,7 @@ const longHelper: Record<string, { name: string; r?: "word" | "count"; extra: nu
     "+": { name: "__ladd", extra: 130 }, "-": { name: "__lsub", extra: 130 }, "&": { name: "__land", extra: 130 }, "|": { name: "__lor", extra: 130 }, "^": { name: "__lxor", extra: 130 },
     "+w": { name: "__laddw", r: "word", extra: 60 }, "-w": { name: "__lsubw", r: "word", extra: 60 }, "++": { name: "__linc", extra: 20 }, "--": { name: "__ldec", extra: 40 },
     "*": { name: "__lmul", extra: 2000 }, "/": { name: "__lsdiv", extra: 3000 }, "%": { name: "__lsmod", extra: 3000 }, "u/": { name: "__ludiv", extra: 2500 }, "u%": { name: "__lumod", extra: 2500 },
+    "/r": { name: "__lsdivr", extra: 3100 }, "u/r": { name: "__ludivr", extra: 2550 }, // the remainder goes to __ld
     "<<": { name: "__lshl", r: "count", extra: 400 }, ">>": { name: "__lsar", r: "count", extra: 400 }, "u>>": { name: "__lshr", r: "count", extra: 400 },
     neg: { name: "__lneg", extra: 110 }, not: { name: "__lnot", extra: 90 },
 };
@@ -714,8 +716,8 @@ export class Gen {
             if (home) return byte ? [mov("c", "a"), mvi("b", 0)] : [mov("b", "h"), mov("c", "l")];
             return [...(byte ? [mov("l", "a"), mvi("h", 0)] : []), { op: "shld", mem: this.mem(to) }];
         };
-        if (fits8(e.l) && fits8(e.r)) return [...this.pairAE(e.l, e.r), helper("__div8"), ...put(e.q, true), mov("a", "d"), ...put(e.m, true)];
-        return [...this.two(e.l, e.r), helper("__udiv"), ...put(e.q, false), ...(size1(e.m) ? [mov("a", "e"), ...put(e.m, true)] : [ins("xchg"), ...put(e.m, false)])];
+        if (!e.signed && fits8(e.l) && fits8(e.r)) return [...this.pairAE(e.l, e.r), helper("__div8"), ...put(e.q, true), mov("a", "d"), ...put(e.m, true)];
+        return [...this.two(e.l, e.r), helper(e.signed ? "__sdivmod" : "__udiv"), ...put(e.q, false), ...(size1(e.m) ? [mov("a", "e"), ...put(e.m, true)] : [ins("xchg"), ...put(e.m, false)])];
     }
 
     private assign(e: Extract<Expr, { k: "assign" }>, want: 0 | 1 | 2): Frag {
@@ -849,10 +851,30 @@ export class Gen {
     }
 
     private copy(e: Extract<Expr, { k: "copy" }>): Frag {
-        const code = [...this.two(e.l, e.r), lxi("b", e.n), helper("__copy")];
-        if (!this.allocMask) return code;
-        const id = ++this.saveIds;
-        return [{ op: "save", id, list: ["bc"] }, ...code, { op: "restore", id, list: ["bc"], ret: 0 }];
+        const { l, r, n } = e;
+        const loop = (): Frag => {
+            const code = [...this.two(l, r), lxi("b", n), { ...helper("__copy"), extra: 48 * n }];
+            if (!this.allocMask) return code;
+            const id = ++this.saveIds;
+            return [{ op: "save", id, list: ["bc"] }, ...code, { op: "restore", id, list: ["bc"], ret: 0 }];
+        };
+        // Small blocks: byte by byte without a loop, or word by word between
+        // two fixed addresses.
+        const bytes = (): Frag | undefined => {
+            if (n > 8) return;
+            const code = this.two(l, r);
+            for (let k = 0; k < n; k++) code.push(ins("ldax", "d"), mov("m", "a"), ...(k < n - 1 ? [ins("inx", "h"), ins("inx", "d")] : []));
+            return code;
+        };
+        const words = (): Frag | undefined => {
+            if (n > 16 || l.k !== "addr" || r.k !== "addr" || l.s.t.vol || r.s.t.vol) return;
+            const at = (a: Extract<Expr, { k: "addr" }>, d: number, size: 1 | 2): Mem => ({ ...this.addrImm(a, d), size });
+            const code: Frag = [];
+            for (let k = 0; k + 1 < n; k += 2) code.push({ op: "lhld", mem: at(r, k, 2) }, { op: "shld", mem: at(l, k, 2) });
+            if (n % 2) code.push({ op: "lda", mem: at(r, n - 1, 1) }, { op: "sta", mem: at(l, n - 1, 1) });
+            return code;
+        };
+        return this.best([loop(), bytes(), words()]);
     }
 
     // The value of e in any register or pair.

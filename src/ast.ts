@@ -120,7 +120,7 @@ export type Expr = { t: CType } & (
     | { k: "inc"; l: Expr; d: number; post: boolean }
     | { k: "call"; f?: Sym; p?: Expr; ft: FuncType; args: Expr[] }
     | { k: "copy"; l: Expr; r: Expr; n: number } // memcpy between addresses
-    | { k: "divmod"; l: Expr; r: Expr; q: Expr; m: Expr } // q = l / r and m = l % r, unsigned; made by lower.ts
+    | { k: "divmod"; l: Expr; r: Expr; q: Expr; m: Expr; signed?: boolean } // q = l / r and m = l % r; made by lower.ts
     // The rest is made by long.ts: 32-bit values as places in memory (given by
     // their addresses) or as pairs of words.
     | { k: "lop"; op: string; l: Expr; r?: Expr } // *l op= r

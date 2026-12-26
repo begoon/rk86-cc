@@ -32,3 +32,26 @@ test("joined divisions give the same results", () => {
         void main() { word(50000, 300); word(50000, 77); word(9, 40000); byte(250, 7); byte(3, 200); digits(60512); order(1234); changed(1234); mixed(59); }`)).toBe(
         "166 200 649 27 0 9 35 5 0 3 21506 1238 123 123 1238 9 2");
 });
+
+const signedDivisions = (body: string) => build(`int r; long l; char c[12]; ${body}`).asm.match(/call __(sdiv|smod|sdivmod|ludiv|lumod|lsdiv|lsmod|ludivr|lsdivr)\b/g) ?? [];
+
+test("signed and long n % k next to n / k take one division", () => {
+    expect(signedDivisions("void main() { int n = r, q, m; q = n / 10; m = n % 10; r = q + m; }")).toEqual(["call __sdivmod"]);
+    expect(signedDivisions("void main() { long n = l; char i = 0; do { c[i++] = n % 10 + '0'; n /= 10; } while (n); }")).toEqual(["call __lsdivr"]);
+    expect(signedDivisions("void main() { unsigned long n = l, q, m; q = n / 7; m = n % 7; l = q + m; }")).toEqual(["call __ludivr"]);
+    expect(signedDivisions("long *p; void main() { long n = l, q, m; p = &n; q = n / 7; m = n % 7; l = q + m; }")).toHaveLength(2); // n escapes
+});
+
+test("joined signed and long divisions give C's results", () => {
+    expect(output(`
+        void word(int n, int k) { int q, m; q = n / k; m = n % k; printf("%d %d ", q, m); }
+        void wide(long n, long k) { long q, m; m = n % k; q = n / k; printf("%ld %ld ", q, m); }
+        void digits(unsigned long n) { do { putchar(n % 10 + '0'); n /= 10; } while (n); putchar(' '); }
+        void main() { word(-7, 2); word(7, -2); word(-32767, -10); wide(-1000000, 7); wide(1000000, -7); wide(-5, 100000); digits(4294967295); }`)).toBe(
+        "-3 -1 -3 1 3276 -7 -142857 -1 -142857 1 0 -5 5927694924 ");
+});
+
+test("printf prints longs in every base with one byte division", () => {
+    expect(output(`void main() { const char *f = "%ld %lu %lx %lo %d %u %x %5ld|%-6lX|%08ld"; printf(f, -2147483647L - 1, 4294967295UL, 0xDEADBEEFUL, 01234567UL, -32767 - 1, 65535u, 0xBEEF, -42L, 0xABCL, -123L); }`)).toBe(
+        "-2147483648 4294967295 DEADBEEF 1234567 -32768 65535 BEEF   -42|ABC   |-0000123");
+});

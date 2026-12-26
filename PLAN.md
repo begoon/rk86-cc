@@ -14,10 +14,10 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 - `malloc`, `free`, `calloc`, `realloc` in `stdlib.h`; the compiler marks where the heap starts with `__heap`. The stack reserve is `MALLOC_RESERVE` (256), which a program may define.
 - `strncpy`, `strncmp`, `strrchr`, `strstr`, `memchr`, `atol`, `strtol`, `qsort` (a Shell sort: no recursion).
 
-## 4. Smaller and faster code
-- One division for `/` and `%` on signed values and on longs.
-- Shrink the `printf` interpreter: `sprintf` with `%ld` is 1684 bytes, C8080's is 1222.
-- Faster block copy for structs: unrolled for small sizes, instead of the byte loop in `__copy`.
+## 4. Smaller and faster code (done)
+- One division for `/` and `%` on signed values and on longs (`__sdivmod`, `__ludivr`, `__lsdivr`).
+- The `printf` interpreter with longs divides by the base a byte at a time: `sprintf` with `%ld` went from 1684 bytes to 1161 (C8080: 1222).
+- Struct copies of up to 8 bytes are unrolled, and up to 16 between fixed addresses go a word at a time, when that is cheaper than `__copy`.
 
 ## 5. Proof on real programs
 - Write or port one complete game, then fix what it uncovers. So far only small examples have been compiled.

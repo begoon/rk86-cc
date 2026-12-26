@@ -8,6 +8,8 @@ struct P make(int x, int y) { struct P p; p.x = x; p.y = y; return p; }
 void show(struct P p) { printf("(%d,%d)", p.x, p.y); }`;
 const run = (declarations: string, body: string) => output(`${P}\n${declarations}\nint main() { ${body} return 0; }`);
 const asm = (declarations: string, body = "") => build(`#include <stdio.h>\n${P}\n${declarations}\nint main() { ${body} return 0; }`).asm;
+// A block copy: the loop, or the unrolled form.
+const copies = /__copy|ldax\s+d/;
 // The code of one function.
 const code = (text: string, name: string) => text.split(/\n(?=_\w+:)/).find((f) => f.startsWith(`_${name}:`)) ?? "";
 
@@ -42,17 +44,28 @@ describe("structs by value", () => {
 describe("code for structs by value", () => {
     test("a parameter that is only read is not copied", () => {
         const text = asm("int sum(struct P p) { return p.x + p.y; } void see(struct P p) { show(p); }", "struct P a = make(1, 2); printf(\"%d\", sum(a)); see(a);");
-        expect(code(text, "sum")).not.toMatch(/__copy/);
-        expect(code(text, "show")).not.toMatch(/__copy/);
-        expect(code(text, "see")).not.toMatch(/__copy/);
+        expect(code(text, "sum")).not.toMatch(copies);
+        expect(code(text, "show")).not.toMatch(copies);
+        expect(code(text, "see")).not.toMatch(copies);
     });
-    test("a parameter that is changed is copied", () => expect(code(asm("int f(struct P p) { p.x++; return p.x; }", "struct P a; f(a);"), "f")).toMatch(/__copy/));
-    test("one that the callee may change through a global is copied", () => expect(code(asm("struct P g; int f(struct P p) { g.x = 1; return p.x; }", "f(g);"), "f")).toMatch(/__copy/));
+    test("a parameter that is changed is copied", () => expect(code(asm("int f(struct P p) { p.x++; return p.x; }", "struct P a; f(a);"), "f")).toMatch(copies));
+    test("one that the callee may change through a global is copied", () => expect(code(asm("struct P g; int f(struct P p) { g.x = 1; return p.x; }", "f(g);"), "f")).toMatch(copies));
     test("a result is written straight into a local", () => {
         const text = code(asm("", "struct P a; a = make(1, 2); show(a);"), "main");
-        expect(text).not.toMatch(/__copy/);
+        expect(text).not.toMatch(copies);
     });
     test("a result passes straight through", () => expect(code(asm("struct P twice(struct P p) { return make(p.x * 2, p.y); }", "show(twice(make(1, 2)));"), "twice")).toMatch(/jmp\s+_make/));
+});
+
+describe("block copies", () => {
+    test("small ones are unrolled, large ones loop", () => {
+        const text = build("struct S { char b[3]; } a, b; struct L { char b[40]; } c, d; int main() { struct S *p = &a; *p = b; a = b; c = d; return 0; }").asm;
+        expect(code(text, "main")).toMatch(/ldax\s+d/);
+        expect(code(text, "main")).toMatch(/lhld\s+_b\b/);
+        expect(code(text, "main")).toMatch(/__copy/);
+    });
+    test("copies of every size between fixed and computed places", () =>
+        expect(output("struct S1 { char a; } a1, b1 = { 1 }; struct S5 { char a[5]; } a5, b5 = { 1, 2, 3, 4, 5 }; struct S9 { char a[9]; } a9, b9 = { 9, 8, 7, 6, 5, 4, 3, 2, 1 }; int main() { struct S5 *p = &a5; char i; a1 = b1; *p = b5; a9 = b9; for (i = 0; i < 5; i++) printf(\"%d\", a5.a[i]); a5 = b5; printf(\" %d %d %d\", a1.a, a5.a[4], a9.a[8]); return 0; }")).toBe("12345 1 5 1"));
 });
 
 describe("errors", () => {

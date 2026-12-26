@@ -58,6 +58,8 @@ function plainType(ft: FuncType): FuncType {
 }
 
 const constants = new WeakMap<Unit, Map<number, Sym>>();
+// Where __ludivr and __lsdivr leave the remainder.
+const remainder: Sym = { name: "", asm: "__ld", kind: "var", t: { k: "int", size: 4, signed: false }, defined: true };
 
 class Longs {
     private pool = new Map<string, Sym[]>();
@@ -383,9 +385,21 @@ class Longs {
         return mapChildren(e, v);
     }
 
+    // q = l / r and m = l % r on longs: one division, see joinDivisions.
+    private divmod(e: Kind<"divmod">): Expr[] {
+        const q = e.q as Kind<"sym">;
+        const code = this.arith(q, { k: "bin", op: "/", l: e.l, r: e.r, t: q.t });
+        const n = code.findIndex((x) => x.k === "lop" && (x.op === "/" || x.op === "u/"));
+        if (n < 0) throw new Error("internal error: long divmod");
+        const div = code[n] as Kind<"lop">;
+        code[n] = { ...div, op: div.op + "r" };
+        return [...code, ...this.into(e.m as Kind<"sym">, { k: "sym", s: remainder, off: 0, t: e.m.t })];
+    }
+
     // e for its side effects only.
     effects(e: Expr): Expr[] {
         if (!isWide(e)) return [e];
+        if (e.k === "divmod") return this.divmod(e);
         if (!isLong(e.t)) return [this.value(e)];
         switch (e.k) {
             case "assign": case "rmw": case "inc": return this.store(e as Kind<"assign">).pre;

@@ -79,8 +79,8 @@ matched the host's C compiler.
 
 | kernel | rk86-cc, T-states | bytes | C8080, T-states | bytes | C8080 time / ours |
 |---|--:|--:|--:|--:|--:|
+| long_digits | 51947 | 647 | 307199 | 468 | 5.91x |
 | long_sum | 232275 | 521 | 987727 | 614 | 4.25x |
-| long_digits | 96861 | 671 | 307199 | 468 | 3.17x |
 | long_hash | 142275 | 390 | 413129 | 498 | 2.90x |
 | divide_digits | 79060 | 251 | 223369 | 343 | 2.83x |
 | divide_plain | 57473 | 253 | 112343 | 343 | 1.95x |
@@ -106,13 +106,15 @@ A program that prints one number with `printf("%d\n", x)` is 231 bytes with
 rk86-cc and 1141 with C8080. C8080 links a
 `printf` that reads its format at run time. rk86-cc turns a literal format into
 direct calls while compiling, and links its interpreter only for what those
-cannot do. Then the sizes are close, and with longs ours is larger:
+cannot do. Then ours is still smaller. With longs, the interpreter makes
+every number 32 bits and divides it by the base a byte at a time, so it needs
+neither the 32-bit nor the 16-bit division routine:
 
 | whole program | rk86-cc | C8080 |
 |---|--:|--:|
 | `sprintf(b, "%d", x)` | 1086 | 1216 |
-| `sprintf(b, "%ld", 70000L)` | 1684 | 1222 |
-| `printf(f, x)`, `f` computed | 1619 | 1142 |
+| `sprintf(b, "%ld", 70000L)` | 1161 | 1222 |
+| `printf(f, x)`, `f` computed | 1096 | 1142 |
 
 ### Division
 
@@ -125,7 +127,8 @@ T-states against 223369. Two changes followed.
   always enough. The routine is 36 bytes longer than before.
 - **One division instead of two.** `n % 10` in the statement next to `n /= 10`
   or `q = n / 10` uses the remainder of the same division. It applies to
-  unsigned values in local variables.
+  local variables, signed or unsigned, 16 or 32 bits; `long_digits` became
+  1.9 times faster with it.
 
 `divide_plain` contains only `/`, so it shows the routine alone.
 

@@ -142,6 +142,26 @@ __mul_byte:
     rp
     jmp  __neg`,
     },
+    // HL = HL / DE, DE = HL % DE, signed
+    __sdivmod: {
+        needs: ["__udiv", "__sabs"],
+        code: `
+    mov  a, h
+    ora  a
+    push psw        ; the sign of the remainder
+    xra  d
+    push psw        ; the sign of the quotient
+    call __sabs
+    call __udiv
+    pop  psw
+    cm   __neg
+    pop  psw
+    rp
+    xchg
+    call __neg
+    xchg
+    ret`,
+    },
     __sabs: {
         code: `
     mov  a, h
@@ -1022,6 +1042,52 @@ __ld:
     call __lstore
     pop  b
     ret`,
+    },
+    // *HL /= *DE, unsigned, and __ld = the remainder
+    __ludivr: {
+        needs: ["__lget", "__ldivmod", "__lstore"],
+        code: `
+    push b
+    push h
+    call __lget
+    call __ldivmod
+    shld __ld
+    xchg
+    shld __ld+2
+    lhld __ln+2
+    xchg
+    lhld __ln
+    pop  b
+    call __lstore
+    pop  b
+    ret`,
+    },
+    // *HL /= *DE, signed, and __ld = the remainder, with the sign of the dividend
+    __lsdivr: {
+        needs: ["__lget", "__ldivmod", "__lsign", "__lneg"],
+        code: `
+    push b
+    push h
+    call __lget
+    lda  __ln+3
+    lxi  h, __ld+3
+    xra  m
+    push psw        ; the sign of the quotient
+    lda  __ln+3
+    ora  a
+    push psw        ; the sign of the remainder
+    call __labs
+    call __ldivmod
+    shld __ld
+    xchg
+    shld __ld+2
+    pop  psw
+    lxi  h, __ld
+    cm   __lneg
+    lhld __ln+2
+    xchg
+    lhld __ln
+    jmp  __lsign`,
     },
     // *HL %= *DE, unsigned
     __lumod: {
