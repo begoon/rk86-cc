@@ -85,8 +85,9 @@ jobs:
         run: |
           # A version npm already has counts as done, so the workflow can be
           # re-run. npm view may lag behind a fresh publish; read publish's
-          # own refusal instead.
-          if npm publish pack/rk86-cc-*.tgz --access public --provenance 2>&1 | tee publish.log; then
+          # own refusal instead. The ./ keeps npm from reading the path as a
+          # GitHub repository.
+          if npm publish ./pack/rk86-cc-*.tgz --access public --provenance 2>&1 | tee publish.log; then
             exit 0
           fi
           if grep -q 'cannot publish over the previously published versions' publish.log; then
