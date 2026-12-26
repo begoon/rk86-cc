@@ -23,3 +23,11 @@ examples:
 # compile and run in the terminal emulator
 run file: (build file)
     bunx rk86 out/{{file_stem(file)}}.rk
+
+# speed, features and correctness next to Morozov's C8080 (RK86CC-vs-C8080.md);
+# without a path only rk86-cc is measured
+compare c8080="":
+    C8080={{c8080}} bun bench/kernels.ts
+    C8080={{c8080}} bun bench/features.ts
+    C8080={{c8080}} bun bench/conformance.ts 1
+    C8080={{c8080}} bun bench/conformance.ts 2

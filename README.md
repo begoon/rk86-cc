@@ -96,7 +96,8 @@ asm { call 0F809h }
 or the value of a constant.
 
 How it works, the calling convention and advice on writing fast code are in
-[DESIGN.md](DESIGN.md).
+[DESIGN.md](DESIGN.md). [RK86CC-vs-C8080.md](RK86CC-vs-C8080.md) compares it with
+Morozov's C8080: features, speed, size and correctness.
 
 ## License
 

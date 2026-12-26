@@ -6,6 +6,7 @@ export interface Run {
     hl: number;
     a: number;
     ticks: number;
+    marks: number[]; // ticks at every character printed
     mem: Uint8Array;
     sp: number;
 }
@@ -175,6 +176,7 @@ export function run(code: Uint8Array, start = 0, input = "", limit = 60_000_000)
     cpu.sp = 0x76cf;
     let out = "";
     const keys = [...input];
+    const marks: number[] = [];
     let junk = 0x37;
     const trash = (regs: string) => {
         for (const x of regs) cpu.r["bcdehl-a".indexOf(x)] = junk = (junk * 5 + 1) & 255;
@@ -193,11 +195,12 @@ export function run(code: Uint8Array, start = 0, input = "", limit = 60_000_000)
                     r[7] = k.charCodeAt(0);
                     break;
                 }
-                case 0xf809: out += String.fromCharCode(r[1]); trash(""); break;
+                case 0xf809: marks.push(cpu.ticks); out += String.fromCharCode(r[1]); trash(""); break;
                 case 0xf812: trash(""); r[7] = keys.length ? 255 : 0; break;
                 case 0xf815: out += r[7].toString(16).toUpperCase().padStart(2, "0"); trash("ac"); break;
                 case 0xf818: for (let p = cpu.hl; cpu.m[p]; p++) out += String.fromCharCode(cpu.m[p]); trash("achl"); break;
                 case 0xf81e: trash(""); cpu.hl = 0x0507; break;
+                case 0xf830: trash(""); cpu.hl = 0x75ff; break;
                 case 0xf82a: {
                     let lo = 0, hi = 0;
                     const end = cpu.pair(1);
@@ -220,5 +223,5 @@ export function run(code: Uint8Array, start = 0, input = "", limit = 60_000_000)
         cpu.step();
         if (cpu.ticks > limit) throw new Error(`still running at ${cpu.pc.toString(16)}; output: ${out.slice(0, 200)}`);
     }
-    return { out, hl: cpu.hl, a: cpu.r[7], ticks: cpu.ticks, mem: cpu.m, sp: cpu.sp };
+    return { out, marks, hl: cpu.hl, a: cpu.r[7], ticks: cpu.ticks, mem: cpu.m, sp: cpu.sp };
 }

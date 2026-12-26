@@ -12,3 +12,5 @@ C compiler for the Radio-86RK in TypeScript. `README.md` is the user's guide,
 - MIT licensed and written from scratch. c8080-js is GPL-3.0: do not copy
   code from it.
 - Naming: `Element`, `Button`, `result`, not `El`, `Btn`, `res`; no `var`.
+- `just compare <path to c8080>` reproduces the tables in `RK86CC-vs-C8080.md`;
+  update that file when a change moves the numbers.

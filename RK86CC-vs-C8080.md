@@ -1,0 +1,199 @@
+# rk86-cc and Morozov's C8080
+
+A comparison with [C8080](https://github.com/alemorf/c8080) by Aleksey
+Morozov, a C compiler for the 8080 written in C++. Measured on 26 December
+2026 against its commit `c1c443f` (19 July 2026), built from source, and
+rk86-cc 0.1.0. ([c8080-js](https://github.com/begoon/c8080-js), the
+TypeScript port of C8080, was not measured.)
+
+## Summary
+
+- **rk86-cc** makes faster and smaller code, follows C's arithmetic rules more
+  closely, and gives direct access to registers and monitor calls.
+- **C8080** covers more of the language (`long`, variadic functions), has a much
+  larger library, runs on five machines, and has real games written with it.
+
+| choose | when the program needs |
+|---|---|
+| rk86-cc | speed or size on the RK86, recursion beside fast code, registers in C |
+| C8080 | 32-bit numbers, `sprintf`, `malloc`, another machine, existing C8080 code |
+
+**Read the numbers with this in mind:** the author of rk86-cc also wrote these
+benchmarks and checks, and rk86-cc had been fuzzed heavily before.
+
+## At a glance
+
+| | rk86-cc | C8080 |
+|---|---|---|
+| Written in | TypeScript (bun) | C++17 |
+| Assembler | `asm8080`, 8080 mnemonics | `sjasmplus` (bundled), Z80 mnemonics |
+| Machines | Radio-86RK | Radio-86RK, CP/M, Specialist, Micro-80, Iskra 1080 |
+| Output | `.rk .rkr .pki .gam .bin .asm .lst` | `.bin`, `.rks`, `.asm`, `.lst` |
+| Low-level language | registers and `asm` inside C | CMM, a separate C-like assembler (`-m`) |
+| Library | monitor calls, strings, basic stdio and stdlib | adds full `printf` family, heap, `time`, console, graphics, unpacker |
+| Tests | unit tests, differential fuzzer | sample programs in `tests/` |
+| Licence | MIT | GPL-3.0; library Apache-2.0 |
+
+An `.rks` file made with `-DARCH_86RK` and renamed to `.rk` starts in the
+rk86.ru emulator.
+
+## Calls, variables, registers
+
+Both compilers put arguments and locals at fixed addresses, because the 8080
+is slow at addressing memory relative to SP. They differ in the rest:
+
+| | rk86-cc | C8080 |
+|---|---|---|
+| Arguments in registers | bytes in A, E, C; words in HL, DE, BC | only the last one: A, HL or DE+HL |
+| Result | A, HL | A, HL, DE+HL |
+| Locals in registers | B, C or BC, chosen by trial compilation | none seen in the kernels inspected |
+| Registers saved around a call | only those the callee changes | |
+| Recursion | found automatically; only live variables are saved | needs `__stack` functions, in practice `-S` for the whole program |
+| Function pointers | any function | `__stack` functions only |
+| Monitor call | a declaration: `__at(0xF809)`, `__reg(c)`, `__clobbers()` | a library function containing `asm` |
+
+`-S` makes C8080 address everything through SP. The sieve below then takes
+2.28 million T-states instead of 1.12 million.
+
+### Extensions
+
+| purpose | rk86-cc | C8080 |
+|---|---|---|
+| fixed address | `__at(n)` | `__address(n)` |
+| parameter's register | `__reg(r)` | |
+| result's register | `__returns(r)` | |
+| what a function destroys | `__clobbers(...)` | |
+| body is all assembler | `__naked` | `asm` body using `__a_1_name` symbols |
+| alignment | `__align(n)` | `__attribute__((aligned(n)))` |
+| calling mode | not needed | `__stack`, `__global` |
+| registers as variables | `HL = x; x = DE; if (CY)` | in CMM only |
+| pull in a library file | not needed: unused code is dropped | `__link("file.c")` |
+
+## Speed and size
+
+The same source for both, in `bench/kernels/`. T-states cover the kernel only;
+bytes are the whole program, including start-up and hex output. All results
+matched the host's C compiler.
+
+| kernel | rk86-cc, T-states | bytes | C8080, T-states | bytes | C8080 time / ours |
+|---|--:|--:|--:|--:|--:|
+| divide_digits | 79060 | 251 | 223369 | 343 | 2.83x |
+| divide_plain | 57473 | 253 | 112343 | 343 | 1.95x |
+| crc16 | 72910 | 231 | 141198 | 337 | 1.94x |
+| fib_recursive (C8080 with `-S`) | 176634 | 130 | 334529 | 289 | 1.89x |
+| strings | 174417 | 331 | 252595 | 436 | 1.45x |
+| bubble_sort | 332951 | 283 | 480458 | 380 | 1.44x |
+| matrix_int | 129211 | 441 | 186294 | 573 | 1.44x |
+| life | 1230559 | 641 | 1523262 | 914 | 1.24x |
+| screen_fill | 789839 | 245 | 974305 | 319 | 1.23x |
+| sieve | 919233 | 232 | 1115558 | 307 | 1.21x |
+| switch_vm | 56294 | 277 | 65953 | 386 | 1.17x |
+| structs | 123119 | 347 | 135887 | 448 | 1.10x |
+
+An empty program is 106 bytes with rk86-cc and 175 with C8080, which also
+clears memory and sets up a heap.
+
+A program that prints one number with `printf("%d\n", x)` is 231 bytes with
+rk86-cc and 1141 with C8080. That is a difference in features: C8080 links a
+real `printf`, which reads its format at run time. rk86-cc turns a literal
+format into direct calls while compiling and accepts nothing else.
+
+### Division
+
+The first comparison had one kernel that C8080 won: `divide_digits`, 311505
+T-states against 223369. Two changes followed.
+
+- **A new division routine.** With a divisor below 256 the remainder stays in A,
+  and 8 steps are enough when the high byte of the dividend is smaller than the
+  divisor. With a larger divisor the quotient fits in a byte, so 8 steps are
+  always enough. The routine is 36 bytes longer than before.
+- **One division instead of two.** `n % 10` in the statement next to `n /= 10`
+  or `q = n / 10` uses the remainder of the same division. It applies to
+  unsigned values in local variables.
+
+`divide_plain` contains only `/`, so it shows the routine alone.
+
+## Language
+
+Checked by compiling and running small programs (`bench/features.ts`).
+
+| feature | rk86-cc | C8080 | C8080 `-S` |
+|---|---|---|---|
+| `long`, 32 bits | no | **yes** | **yes** |
+| variadic function definitions | no | **yes** | **yes** |
+| `printf` with a computed format, `sprintf` | no | **yes** | **yes** |
+| `malloc` | no | **yes** | **yes** |
+| struct passed by value | no | **yes** | no |
+| recursion | **yes** | no | **yes** |
+| calls through function pointers | **yes** | no | **yes** |
+| local array initializers | **yes** | no | no |
+| designated initializers | **yes** | no | no |
+| K&R definitions | **yes** | no | no |
+| `sizeof x` without parentheses | **yes** | no | no |
+| struct returned by value | no | no | no |
+| `long long`, `float` | no | declared, arithmetic fails | same |
+| bit-fields, compound literals, `_Static_assert` | no | no | no |
+
+Both handle struct assignment, unions, 2-D arrays, static locals, `goto`,
+`for` declarations, `inline`, enums, typedefs, `volatile`, and macros with `#`
+and `##`. Plain `char` is unsigned in both.
+
+## Correctness
+
+`bench/conformance.ts` makes random assignments whose value C defines
+completely: no signed overflow, no division by zero, no negative left shifts.
+It computes the answers itself. Out of 5760 statements:
+
+| | right | wrong | did not compile |
+|---|--:|--:|--:|
+| rk86-cc | 5760 | 0 | 0 |
+| C8080 | 5558 (96.5%) | 130 | 72 |
+
+What goes wrong in C8080, with examples to reproduce it:
+
+| problem | example | C says | C8080 gives |
+|---|---|---|---|
+| signed 8-bit comparison | `int8_t i = -1; i < 2` | 1 | 0 |
+| no promotion of `-` and `~` | `uint8_t u = 1; int16_t r = -u;` | -1 | 255 |
+| 16-bit comparison across overflow | `int a = -30000, b = 30000; a < b` | 1 | 0 |
+| target evaluated twice | `a[f()] += 5` | one call of `f` | two calls |
+| constant in `&&` or `\|\|` | `x && 0` | 0 | internal compiler error |
+
+They were found on 26 December 2026 and have not been reported to the author.
+
+rk86-cc's own record: its fuzzer (`test/fuzz.ts`) found about ten
+miscompilations during development, all fixed. The latest run, after the
+division work, compared 1100 random programs with the host compiler and found
+no difference. Fuzzing covers what the generator writes, not all of C.
+
+## In practice
+
+C8080 has been used for complete programs: 2048, Color Lines, a Sokoban, Tetris
+and a file manager are among its examples, and its 2048 for the RK86 starts
+in the rk86.ru emulator. rk86-cc has only the small programs in `examples/`,
+checked there with the real monitor ROM. Neither was tested on real hardware
+for this comparison.
+
+## Method and limits
+
+- T-states come from the simulator in `test/sim.ts`. It ignores the time the
+  RK86's screen DMA takes, which slows both compilers' code.
+- Monitor calls cost nothing in the simulator. No kernel calls the monitor.
+- The kernels are small. Large programs may behave differently.
+- C8080 ran with `-DARCH_86RK -Orks`, plus `-S` where noted. Someone who knows
+  it well may get better code by writing for its conventions.
+
+To repeat it, build C8080 (`make` in its `c8080_source`) and run:
+
+```bash
+C8080_FLAGS=-A/path/to/c8080/include/sjasmplus.macos just compare /path/to/c8080/c8080
+```
+
+`C8080_FLAGS` is needed on macOS only.
+
+## What rk86-cc could take next
+
+1. 32-bit `long`.
+2. Variadic functions, `sprintf`, and `printf` with a computed format.
+3. Passing structs by value.
+4. One division for `/` and `%` on signed values.
