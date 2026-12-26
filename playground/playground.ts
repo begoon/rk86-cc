@@ -2,6 +2,7 @@
 // as you type. Built from the c8080-js playground.
 import { CError, compile, type Output } from "../src/compiler.ts";
 import type { SourceReader } from "../src/preprocessor.ts";
+import { errorLine } from "./error-line.ts";
 import { highlightAsm, highlightC } from "./highlight.ts";
 
 import rk86H from "../lib/rk86.h" with { type: "text" };
@@ -33,16 +34,16 @@ const reader: SourceReader = {
     },
 };
 
-type Result = { output: Output | null; error: string | null; ms: number };
+type Result = { output: Output | null; error: string | null; errorLine: number | null; ms: number };
 
 function build(source: string): Result {
     const t0 = performance.now();
     try {
         const output = compile(source, "source.c", { reader });
-        return { output, error: null, ms: performance.now() - t0 };
+        return { output, error: null, errorLine: null, ms: performance.now() - t0 };
     } catch (e) {
         // "source.c:3: error: ...", as on the command line
-        return { output: null, error: e instanceof CError ? e.toString() : (e as Error).message, ms: performance.now() - t0 };
+        return { output: null, error: e instanceof CError ? e.toString() : (e as Error).message, errorLine: errorLine(source, "source.c", e), ms: performance.now() - t0 };
     }
 }
 
@@ -124,6 +125,7 @@ function init(): void {
     const sourceElement = element<HTMLTextAreaElement>("source");
     const colorsElement = element<HTMLPreElement>("source-colors").firstElementChild as HTMLElement;
     const asmElement = element<HTMLPreElement>("asm");
+    const errorLineElement = element<HTMLDivElement>("error-line");
     const errorElement = element<HTMLDivElement>("error");
     const statusElement = element<HTMLDivElement>("status");
     const bytesElement = element<HTMLPreElement>("bytes");
@@ -164,6 +166,7 @@ function init(): void {
     // follows its scrolling.
     const follow = (): void => {
         colorsElement.style.transform = `translate(${-sourceElement.scrollLeft}px, ${-sourceElement.scrollTop}px)`;
+        errorLineElement.style.transform = `translateY(${-sourceElement.scrollTop}px)`;
     };
     const paint = (): void => {
         colorsElement.innerHTML = highlightC(sourceElement.value) + "\n";
@@ -251,6 +254,8 @@ function init(): void {
         else asmElement.textContent = "(no output)";
         const warnings = output?.warnings ?? [];
         errorElement.textContent = error ?? warnings.join("\n");
+        errorLineElement.hidden = result.errorLine === null;
+        errorLineElement.style.setProperty("--line", String(result.errorLine ?? 1));
         errorElement.hidden = !error && warnings.length === 0;
         errorElement.classList.toggle("warning", !error);
         const parts = [`${result.ms.toFixed(1)} ms`];
