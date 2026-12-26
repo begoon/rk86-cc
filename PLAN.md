@@ -20,7 +20,11 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 - Struct copies of up to 8 bytes are unrolled, and up to 16 between fixed addresses go a word at a time, when that is cheaper than `__copy`.
 
 ## 5. Proof on real programs
-- Write or port one complete game, then fix what it uncovers. So far only small examples have been compiled.
+- One complete game: `examples/lantern.c` (done). What it uncovered:
+  - a struct member could not be initialized from a struct value, as in `{ f(), 7 }` (fixed);
+  - `memset`, `memcpy`, `memmove` and struct copies took 46 to 58 T-states a byte, now 27 to 39;
+  - `x < w - 1` on bytes called the signed comparison; it now compares `x + 1 < w` without the sign.
+  - Left: a 2-byte struct such as a position goes through memory to and from every call; it could travel in HL.
 - GitHub Actions: type check, unit tests and a short fuzz run on every push.
 - Publish npm releases from GitHub Actions on a tag, as the `rk86` package does (0.1.0 was published by hand).
 - Add a compiled example to the rk86.ru catalog.

@@ -136,6 +136,9 @@ stubs deliberately destroy every register they are allowed to.
 `test/long.test.ts` checks every 32-bit operator against exact arithmetic.
 `test/struct.test.ts` covers structs passed and returned by value,
 `test/library.test.ts` the heap, string, number and sorting functions.
+`test/examples.test.ts` runs the examples; the computer plays the Lantern game,
+which the host's C compiler also builds with the stand-in `test/host/rk86.h`,
+and the two must print the same, down to fingerprints of the screen.
 
 `test/fuzz.ts` writes random programs (those with odd seeds use longs), with functions
 that take and return structs, compiles each with this compiler and
