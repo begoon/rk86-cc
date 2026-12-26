@@ -29,6 +29,11 @@ l_5:
 
 ## Use
 
+In the browser, at [rk86.ru/cc](https://rk86.ru/cc/): edit C, see the
+assembler and the bytes as you type, try the examples, and run the program in
+the rk86.ru emulator. `just serve-playground` serves the same page from
+`playground/` locally.
+
 With Node 20 or later, from npm:
 
 ```bash

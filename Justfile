@@ -42,3 +42,11 @@ tag:
     git diff --quiet HEAD && git fetch -q origin && test "$(git rev-parse HEAD)" = "$(git rev-parse origin/master)"
     git tag "v$(node -p 'require("./package.json").version')"
     git push origin "v$(node -p 'require("./package.json").version')"
+
+# the browser playground in playground/; rk86.ru/cc serves a copy (rk86-js: just update-cc)
+build-playground:
+    bun run build:playground
+
+# serve the playground at http://localhost:8734
+serve-playground: build-playground
+    cd playground && python3 -m http.server 8734

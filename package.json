@@ -34,7 +34,8 @@
     "build": "bun build bin/rk86-cc.ts --target=node --outfile dist/cc80.js && sed -i.bak -e '1s/.*/#!\\/usr\\/bin\\/env node/' -e '/^\\/\\/ @bun$/d' dist/cc80.js && rm dist/cc80.js.bak && chmod +x dist/cc80.js",
     "prepack": "bun run build",
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build:playground": "bun build playground/playground.ts --target=browser --format=esm --minify --outfile=playground/playground.js"
   },
   "devDependencies": {
     "@types/bun": "latest",
