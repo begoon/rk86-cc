@@ -66,7 +66,7 @@ const helperInfo: Record<string, { uses: number; defs: number; extra: number }> 
     __scmp: { uses: HL | DE, defs: A | FLAGS, extra: 40 },
     __copy: { uses: HL | DE | BC, defs: A | BC | DE | HL | FLAGS, extra: 500 },
 };
-const helper = (name: string): Ins => ({ op: "call", to: name, pure: true, ...helperInfo[name] });
+const helper = (name: string): Ins => ({ op: "call", to: name, pure: name !== "__copy", ...helperInfo[name] });
 const NOBC = ~BC;
 
 const fits8 = (e: Expr) => {
