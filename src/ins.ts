@@ -44,6 +44,7 @@ export interface Ins {
     defs?: number; // call: registers destroyed
     pure?: boolean; // call: does not touch C memory (runtime helpers)
     reenters?: boolean; // call: may re-enter this function
+    stackArgs?: boolean; // call: the callee may write to what was pushed
     argSlots?: string[]; // call: static argument slots it reads
     id?: number; // save/restore pair
     list?: string[]; // save/restore: private slots, or "bc"

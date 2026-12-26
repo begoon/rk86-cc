@@ -67,7 +67,7 @@ function generate(seed: number, wide: boolean): { rk: string; host: string } {
         if (k === 2 && ptrs.length) {
             const p = pick(ptrs);
             const n = rnd(3);
-            return n ? { rk: `${p.name}[${n}]`, host: `${p.name}[${n}]`, t: p.t } : { rk: `*${p.name}`, host: `*${p.name}`, t: p.t };
+            return n ? { rk: `${p.name}[${n}]`, host: `${p.name}[${n}]`, t: p.t } : { rk: `(*${p.name})`, host: `(*${p.name})`, t: p.t };
         }
         if (k === 3 && !own) {
             const f = pick(wide ? (["a", "b", "c", "d", "e", "e"] as const) : (["a", "b", "c", "d"] as const));
@@ -92,7 +92,24 @@ function generate(seed: number, wide: boolean): { rk: string; host: string } {
             const l = lvalue(0, false);
             return load(l.rk, l.t, l.host);
         }
-        const k = rnd(24);
+        const k = rnd(25);
+        if (k === 24) {
+            // variable arguments
+            if (rnd(2)) {
+                const x = expr(d - 1);
+                const y = expr(d - 1);
+                const n = rnd(4);
+                return load(`va_rec(${n}, (int)${x.rk}, (int)${y.rk})`, "int", `va_rec(${n}, (int)(i16)${x.host}, (int)(i16)${y.host})`);
+            }
+            const n = rnd(7);
+            const first = expr(d - 1);
+            const args = Array.from({ length: n }, (_, j) => {
+                const e = expr(j < 3 ? d - 1 : 0);
+                return wide && j % 3 === 1 ? { rk: `(long)${e.rk}`, host: `(int)(i32)${e.host}` } : { rk: `(int)${e.rk}`, host: `(int)(i16)${e.host}` };
+            });
+            const ret: T = wide ? "long" : "unsigned";
+            return load(`va_mix(${[String(n), first.rk, ...args.map((a) => a.rk)].join(", ")})`, ret, `va_mix(${[String(n), first.host, ...args.map((a) => a.host)].join(", ")})`);
+        }
         if (k < 11) {
             const op = pick(["+", "-", "*", "&", "|", "^", "+", "-", "&"]);
             const l = expr(d - 1);
@@ -262,7 +279,7 @@ function generate(seed: number, wide: boolean): { rk: string; host: string } {
             const u = [...scope, ...(pureBody ? [] : globals)].filter((v) => !v.ro && v.name !== l.rk && !l.rk.includes(v.name));
             if (!u.length) return both(`${ind}${l.rk}${op};`, `${ind}${l.host}${op};`);
             const v = pick(u);
-            return rnd(2) ? both(`${ind}${v.name} = ${l.rk}${op};`, `${ind}${v.name} = (${H[v.t]})${l.host}${op};`) : both(`${ind}${v.name} = ${op}${l.rk.replace(/^\*/, "*")};`, `${ind}${v.name} = (${H[v.t]})${op}${l.host};`);
+            return rnd(2) ? both(`${ind}${v.name} = ${l.rk}${op};`, `${ind}${v.name} = (${H[v.t]})${l.host}${op};`) : both(`${ind}${v.name} = ${op}${l.rk};`, `${ind}${v.name} = (${H[v.t]})${op}${l.host};`);
         }
         if (k < 15) {
             const c = cond(2);
@@ -335,6 +352,7 @@ function generate(seed: number, wide: boolean): { rk: string; host: string } {
     };
 
     host += `#include <stdio.h>
+#include <stdarg.h>
 typedef unsigned char u8; typedef signed char i8; typedef short i16; typedef unsigned short u16; typedef int i32; typedef unsigned u32;
 static i32 ldiv_(i32 a, i32 b) { return b == -1 ? (i32)-(u32)a : a / b; }
 static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
@@ -346,6 +364,14 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
     const print = (t: T) => (isLong(t) ? "L" : "P");
     both("struct S gs, sa[4], *gp = &sa[1];");
     decl("", "unsigned", "g_sum;");
+    both("char text[90];");
+    const more = (arg: (t: T) => string) => (wide ? `if (k % 3 == 1) z = z * 5 + ${arg("long")}; else ` : "") + `z = z * 3 + ${arg("int")};`;
+    const mix = (h: boolean) => `${h ? (wide ? "i32" : "u16") : wide ? "long" : "unsigned"} va_mix(${h ? "u8" : "char"} n, ${h ? "i16" : "int"} a, ...) { va_list ap; ${h ? (wide ? "i32" : "u16") : wide ? "long" : "unsigned"} z = 1; ${h ? "u8" : "char"} k; va_start(ap, a); for (k = 0; k < n; k++) { ${more((t) => (h ? (t === "long" ? "va_arg(ap, i32)" : "(i16)va_arg(ap, int)") : `va_arg(ap, ${t})`))} } va_end(ap); return z ^ a; }`;
+    both(mix(false), mix(true));
+    both(
+        "int va_rec(char d, ...) { va_list ap; int x; int t[2]; va_start(ap, d); x = va_arg(ap, int); t[0] = x; t[1] = d; if (d) x = (x ^ d) + va_rec(d - 1, x + 7, x ^ 77); return x - va_arg(ap, int) + t[0] * t[1]; }",
+        "i16 va_rec(u8 d, ...) { va_list ap; i16 x; i16 t[2]; va_start(ap, d); x = va_arg(ap, int); t[0] = x; t[1] = d; if (d) x = (x ^ d) + va_rec(d - 1, (i16)(x + 7), (i16)(x ^ 77)); return x - (i16)va_arg(ap, int) + t[0] * t[1]; }",
+    );
     for (let n = 0; n < 5; n++) {
         const t = pick(types);
         const v = rnd(120);
@@ -432,6 +458,39 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
     both("  P(g_sum); P(gs.a); P(gs.b); P(gs.c); P(gs.d);");
     both("  { int k; for (k = 0; k < 4; k++) { P(sa[k].a); P(sa[k].b); P(sa[k].c); P(sa[k].d); } }");
     for (const a of arrays) both(`  { int k; for (k = 0; k < ${a.n}; k++) ${print(a.t)}(${a.name}[k]); }`);
+    for (let k = 0; k < 3; k++) {
+        const [f, h]: [string[], string[]] = [[], []];
+        const args: { rk: string; host: string }[] = [];
+        const n = 1 + rnd(4);
+        for (let j = 0; j < n; j++) {
+            const long = wide && rnd(2) === 0;
+            const kind = pick(["d", "d", "u", "X", "o", "i", "s", "c"]);
+            const flags = ["", "-", "0", "+", "_", "-0", "+0", "-+"][rnd(8)].replace("_", " ");
+            const star = rnd(6) === 0;
+            const width = star ? "*" : pick(["", "", "1", "5", "12", "20"]);
+            const precision = kind === "c" ? "" : pick(["", "", "", ".", ".0", ".1", ".4", ".9"]);
+            if (star) args.push(pick(["7", "-9", "0"].map((x) => ({ rk: x, host: x }))));
+            const e = expr(1);
+            const l = long && !"sc".includes(kind);
+            // the host leaves flags that mean nothing here undefined
+            const ok = "sc".includes(kind) ? flags.replace(/[+0 ]/g, "") : "uXo".includes(kind) ? flags.replace(/[+ ]/g, "") : flags;
+            f.push(`${j}%${ok}${width}${precision}${l ? "l" : ""}${kind}`);
+            h.push(`${j}%${ok}${width}${precision}${kind}`);
+            if (kind === "s") args.push({ rk: '"ABCDEF"', host: '"ABCDEF"' });
+            else if (kind === "c") args.push({ rk: `(int)(65 + (${e.rk} & 15))`, host: `65 + (int)(${e.host} & 15)` });
+            else {
+                const signed = "di".includes(kind);
+                const t: W = l ? (signed ? "long" : "unsigned long") : signed ? "int" : "unsigned";
+                args.push({ rk: `(${t})${e.rk}`, host: `(${signed ? "int" : "unsigned"})(${C[t]})${e.host}` });
+            }
+        }
+        const list = (m: (a: { rk: string; host: string }) => string) => args.map((a) => ", " + m(a)).join("");
+        const computed = rnd(2) === 0;
+        const [a, b] = [f.join("|"), h.join("|")];
+        const size = rnd(3) ? 90 : 1 + rnd(20);
+        const call = (x: string, m: (a: { rk: string; host: string }) => string) => `  { const char *f = "${x}"; int n = snprintf(text, ${size}, ${computed ? "f" : `"${x}"`}${list(m)}); printf("%s %d ", text, n); }`;
+        both(call(a, (x) => x.rk), call(b, (x) => x.host));
+    }
     both("}");
     return { rk, host };
 }

@@ -1,10 +1,12 @@
 // Console output and input through the monitor. "\n" becomes CR LF.
 #pragma once
+#include <stdarg.h>
 #include <stddef.h>
 #include <rk86.h>
 
-// printf needs a literal format; the compiler turns it into the calls below,
-// so only the conversions a program uses take up memory.
+// The compiler turns printf with a literal format into the calls below, so
+// only the conversions a program uses take up memory. What they cannot do
+// ("%-5d", "%.3s", "%*d", a format computed at run time) goes to __pf_format.
 void printf(const char *format, ...) __printf;
 
 void putchar(char c) {
@@ -176,3 +178,180 @@ void __pf_hexl(unsigned long n, char width, char pad) {
         } else if (width >= left) rk_putc(pad);
     } while (--left);
 }
+
+// The format interpreter: %d %i %u %x %X %o %c %s %p %%, the flags "-", "+",
+// " " and "0", width, precision, * and l. The compiler leaves out the 32-bit
+// part unless some format in the program can use it.
+char __pf_console;  // where the characters go
+char *__pf_to;
+unsigned __pf_room; // how many still fit
+unsigned __pf_count;
+
+void __pf_put(char c) {
+    __pf_count++;
+    if (__pf_console) putchar(c);
+    else if (__pf_room) {
+        *__pf_to++ = c;
+        __pf_room--;
+    }
+}
+void __pf_fill(char c, unsigned n) {
+    while (n) {
+        __pf_put(c);
+        n--;
+    }
+}
+const char *__pf_from;
+va_list __pf_ap;
+
+char __pf_next(void) { return *__pf_from++; }
+int __pf_arg(void) { return va_arg(__pf_ap, int); }
+
+// A width or a precision that starts at the last character read.
+int __pf_number(void) {
+    int n = 0;
+    char c;
+    __pf_from--;
+    if (*__pf_from == '*') {
+        __pf_from++;
+        return __pf_arg();
+    }
+    while ((c = *__pf_from - '0') < 10) {
+        n = n * 10 + c;
+        __pf_from++;
+    }
+    return n;
+}
+
+int __pf_format(const char *f, va_list ap) {
+    char text[12];
+    char c;
+    __pf_from = f;
+    __pf_ap = ap;
+    __pf_count = 0;
+    while ((c = __pf_next())) {
+        char left = 0, zero = 0, sign = 0, big = 0, exact = 0, base = 0;
+        unsigned precision = 1, size, zeros = 0, n;
+        int width;
+        const char *s;
+        if (c != '%') {
+            __pf_put(c);
+            continue;
+        }
+        for (;;) {
+            c = __pf_next();
+            if (c == '-') left = 1;
+            else if (c == '0') zero = 1;
+            else if (c == '+') sign = c;
+            else if (c == ' ') {
+                if (!sign) sign = c;
+            } else break;
+        }
+        width = __pf_number();
+        if (width < 0) {
+            left = 1;
+            width = -width;
+        }
+        c = __pf_next();
+        if (c == '.') {
+            __pf_next();
+            n = __pf_number();
+            if ((int)n >= 0) {
+                exact = 1;
+                precision = n;
+            }
+            c = __pf_next();
+        }
+        if (c == 'l') big = 1;
+        if (c == 'l' || c == 'h') c = __pf_next();
+        if (!c) break;
+
+        if (c == 'd' || c == 'i' || c == 'u') base = 10;
+        else if (c == 'x' || c == 'X') base = 16;
+        else if (c == 'o') base = 8;
+        else if (c == 'p') {
+            base = 16;
+            exact = 1;
+            precision = 4;
+        }
+        if (base) {
+            char *to = text + sizeof(text);
+            char is_signed = c == 'd' || c == 'i';
+            if (__long_format && big) {
+                unsigned long l = va_arg(__pf_ap, unsigned long);
+                if (is_signed && (long)l < 0) {
+                    l = -l;
+                    sign = '-';
+                }
+                while (l > 65535) {
+                    char d = l % base;
+                    l /= base;
+                    *--to = d < 10 ? d + '0' : d + ('A' - 10);
+                }
+                n = l;
+            } else {
+                n = __pf_arg();
+                if (is_signed && (int)n < 0) {
+                    n = -n;
+                    sign = '-';
+                }
+            }
+            while (n) {
+                char d = n % base;
+                n /= base;
+                *--to = d < 10 ? d + '0' : d + ('A' - 10);
+            }
+            if (!is_signed) sign = 0;
+            s = to;
+            size = text + sizeof(text) - to;
+            if (exact) zero = 0;
+            if (precision > size) zeros = precision - size;
+        } else {
+            sign = 0;
+            zero = 0;
+            size = 1;
+            s = text;
+            if (c == 's') {
+                s = (const char *)__pf_arg();
+                size = 0;
+                while ((!exact || size < precision) && s[size]) size++;
+            } else text[0] = c == 'c' ? __pf_arg() : c;
+        }
+        n = size + zeros;
+        if (sign) n++;
+        width = (unsigned)width > n ? width - n : 0;
+        if (zero && !left) {
+            zeros += width;
+            width = 0;
+        }
+        if (!left) __pf_fill(' ', width);
+        if (sign) __pf_put(sign);
+        __pf_fill('0', zeros);
+        while (size) {
+            __pf_put(*s++);
+            size--;
+        }
+        if (left) __pf_fill(' ', width);
+    }
+    return __pf_count;
+}
+int __pf_print(const char *format, va_list ap) {
+    __pf_console = 1;
+    return __pf_format(format, ap);
+}
+int __pf_store(char *to, unsigned size, const char *format, va_list ap) {
+    int n;
+    __pf_console = 0;
+    __pf_to = to;
+    __pf_room = size ? size - 1 : 0;
+    n = __pf_format(format, ap);
+    if (size) *__pf_to = 0;
+    return n;
+}
+void __pf_printf(const char *format, ...) { __pf_print(format, __va_start); }
+
+int vprintf(const char *format, va_list ap) __format { return __pf_print(format, ap); }
+int sprintf(char *to, const char *format, ...) __format { return __pf_store(to, 65535u, format, __va_start); }
+int snprintf(char *to, unsigned size, const char *format, ...) __format { return __pf_store(to, size, format, __va_start); }
+int vsprintf(char *to, const char *format, va_list ap) __format { return __pf_store(to, 65535u, format, ap); }
+int vsnprintf(char *to, unsigned size, const char *format, va_list ap) __format { return __pf_store(to, size, format, ap); }

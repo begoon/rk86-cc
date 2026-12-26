@@ -31,6 +31,7 @@ interface Attrs {
     returns?: string;
     naked?: boolean;
     printf?: boolean;
+    format?: boolean;
 }
 interface Decl {
     name: string;
@@ -42,14 +43,22 @@ interface Decl {
 const typeWords = new Set(["void", "char", "short", "int", "long", "signed", "unsigned", "float", "double", "_Bool", "struct", "union", "enum"]);
 const quals = new Set(["const", "volatile", "restrict", "register", "auto", "inline", "__inline"]);
 const storage = new Set(["typedef", "static", "extern"]);
-const attrWords = new Set(["__at", "__align", "__reg", "__clobbers", "__returns", "__naked", "__printf"]);
+const attrWords = new Set(["__at", "__align", "__reg", "__clobbers", "__returns", "__naked", "__printf", "__format"]);
 const regVars: Record<string, CType> = { A: U8, B: U8, C: U8, D: U8, E: U8, H: U8, L: U8, BC: UINT, DE: UINT, HL: UINT, SP: UINT, CY: BOOL, ZF: BOOL };
 const binPrec: Record<string, number> = {
     "||": 1, "&&": 2, "|": 3, "^": 4, "&": 5, "==": 6, "!=": 6, "<": 7, ">": 7, "<=": 7, ">=": 7, "<<": 8, ">>": 8, "+": 9, "-": 9, "*": 10, "/": 10, "%": 10,
 };
 const assignOps = new Set(["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="]);
 
+interface Conversion {
+    flags: string;
+    width: string; // "", digits or *
+    precision?: string;
+    long: boolean;
+    kind: string;
+}
 export interface Unit {
+    longFormat: { s: Sym; used: boolean };
     globals: Sym[]; // variables and functions, in order of definition
     names: Map<string, Sym>;
     asmName(want: string): string; // a fresh assembler label
@@ -70,6 +79,8 @@ export class Parser {
     private gotos: { name: string; at: Tok }[] = [];
     private userLabels = new Set<string>();
     warnings: string[] = [];
+    // __long_format in <stdio.h> is 1 when some format may print a long.
+    private longFormat = { s: { name: "__long_format", asm: "__long_format", kind: "var", t: U8 } as Sym, used: false };
 
     constructor(private toks: Tok[], private expandMacros: (t: Tok[]) => Tok[]) {
         const last = toks.at(-1);
@@ -78,7 +89,7 @@ export class Parser {
 
     parse(): Unit {
         while (this.tok.k !== "eof") this.external();
-        return { globals: this.globals, names: this.scopes[0].names, asmName: (w) => this.asmName(w), warnings: this.warnings };
+        return { globals: this.globals, names: this.scopes[0].names, asmName: (w) => this.asmName(w), warnings: this.warnings, longFormat: this.longFormat };
     }
 
     // ------------------------------------------------------------ helpers
@@ -271,6 +282,7 @@ export class Parser {
             const w = this.ident();
             if (w === "__naked") a.naked = true;
             else if (w === "__printf") a.printf = true;
+            else if (w === "__format") a.format = true;
             else {
                 this.expect("(");
                 if (w === "__at") a.at = this.constant() & 0xffff;
@@ -429,10 +441,11 @@ export class Parser {
                 params: t.params.map((p, n) => ({ ...p, reg: p.reg ?? o.params[n]?.reg })),
             };
             old.naked ||= d.attrs.naked;
+            old.format ||= d.attrs.format;
             old.at = (old.t as FuncType).at;
             return old;
         }
-        const s: Sym = { name: d.name, asm: this.asmName("_" + d.name), kind: "func", t, at: t.at, naked: d.attrs.naked, printf: d.attrs.printf };
+        const s: Sym = { name: d.name, asm: this.asmName("_" + d.name), kind: "func", t, at: t.at, naked: d.attrs.naked, printf: d.attrs.printf, format: d.attrs.format };
         top.names.set(d.name, s);
         this.globals.push(s);
         return s;
@@ -442,7 +455,6 @@ export class Parser {
         if (s.def) this.fail(`${s.name} is already defined`, d.at);
         if (s.at !== undefined) this.fail(`${s.name} has a fixed address and cannot have a body`, d.at);
         const t = s.t as FuncType;
-        if (t.variadic) this.fail("functions with ... cannot be defined", d.at);
         if (t.old) t.old = false;
         this.push();
         const def: FuncDef = { sym: s, params: [], locals: [], body: { k: "block", list: [] }, file: d.at.file, line: d.at.line };
@@ -1151,29 +1163,106 @@ export class Parser {
         if (!ft) return this.fail(`${typeName(f.t)} is not a function`, at);
         const direct = callee.k === "addr" && callee.s.kind === "func" ? callee.s : undefined;
         if (direct?.printf) return this.printf(args, at);
-        if (ft.variadic) this.fail("functions with ... cannot be called; only printf with a literal format is supported", at);
+        if (direct?.format) this.format(direct.name, ft, args, at);
         if (ft.old && !direct?.defined) {
             // f() without a prototype: take the types of the arguments
             if (args.length && direct) this.warn(`${direct.name} is called without a prototype`, at);
             return { k: "call", f: direct, p: direct ? undefined : callee, ft: { ...ft, params: args.map((a) => ({ t: a.t.k === "int" ? this.promote(a).t : a.t })) }, args: args.map((a) => (a.t.k === "int" ? this.promote(a) : a)), t: ft.ret };
         }
-        if (args.length !== ft.params.length) this.fail(`${direct?.name ?? "the function"} takes ${ft.params.length} argument${ft.params.length === 1 ? "" : "s"}, got ${args.length}`, at);
+        if (ft.variadic ? args.length < ft.params.length : args.length !== ft.params.length) this.fail(`${direct?.name ?? "the function"} takes ${ft.variadic ? "at least " : ""}${ft.params.length} argument${ft.params.length === 1 ? "" : "s"}, got ${args.length}`, at);
         const conved = args.map((a, n) => {
+            if (n >= ft.params.length) {
+                if (!isScalar(a.t)) this.fail(`${typeName(a.t)} cannot be a variable argument`, ats[n]);
+                return a.t.k === "int" ? this.promote(a) : a;
+            }
             this.checkAssign(ft.params[n].t, a, ats[n]);
             return conv(a, ft.params[n].t);
         });
         return { k: "call", f: direct, p: direct ? undefined : callee, ft, args: conved, t: ft.ret };
     }
 
-    // printf with a literal format becomes direct calls: no format
-    // interpreter ends up in the program.
+    // The conversions of a literal format, with the text between them.
+    private conversions(text: number[], at: Tok): (number[] | Conversion)[] {
+        const list: (number[] | Conversion)[] = [];
+        let run: number[] = [];
+        for (let n = 0; n < text.length; n++) {
+            if (text[n] !== 37) {
+                run.push(text[n]);
+                continue;
+            }
+            const m = /^([-+ 0]*)(\*|\d*)(?:\.(\*|\d*))?([hl]?)([a-zA-Z%])/.exec(String.fromCharCode(...text.slice(n + 1, n + 24))) ?? this.fail("bad printf format", at);
+            n += m[0].length;
+            if (m[5] === "%") {
+                run.push(37);
+                continue;
+            }
+            const kind = m[5] === "p" ? "p" : m[5].toLowerCase();
+            if (!"diuxocsp".includes(kind) || (m[4] === "l" && !"diuxo".includes(kind))) this.fail(`printf does not support %${m[4]}${m[5]}`, at);
+            list.push(run, { flags: m[1], width: m[2], precision: m[3], long: m[4] === "l", kind });
+            run = [];
+        }
+        return [...list, run];
+    }
+    private literal(f: Expr | undefined): number[] | undefined {
+        if (f?.k !== "addr" || f.off || !f.s.init || f.s.t.k !== "arr" || f.s.t.of.k !== "int" || (f.s.name && !f.s.t.of.konst)) return undefined;
+        const text = f.s.init.map((i) => i.n);
+        const end = text.indexOf(0);
+        return end < 0 ? text : text.slice(0, end);
+    }
+
+    // Checks the arguments of sprintf and its relatives against a literal
+    // format, and converts them to what it asks for.
+    private format(name: string, ft: FuncType, args: Expr[], at: Tok) {
+        const n = ft.params.findIndex((p) => p.name === "format");
+        const text = this.literal(args[n]);
+        if (!text) return void (this.longFormat.used = true);
+        const list = this.conversions(text, at).filter((c): c is Conversion => !Array.isArray(c));
+        if (list.some((c) => c.long)) this.longFormat.used = true;
+        if (!ft.variadic) return;
+        let k = ft.params.length;
+        const take = (what: string, ok: (a: Expr) => boolean, t?: CType) => {
+            if (k >= args.length) this.fail(`${name} has too few arguments`, at);
+            if (!ok(args[k])) this.fail(`${what} does not fit ${typeName(args[k].t)}`, at);
+            if (t) args[k] = conv(args[k], t);
+            k++;
+        };
+        for (const c of list) {
+            for (const star of [c.width, c.precision]) if (star === "*") take("*", (a) => a.t.k === "int", INT);
+            const signed = "di".includes(c.kind);
+            if (c.kind === "s") take("%s", (a) => a.t.k === "ptr");
+            else {
+                const a = args[k];
+                if (a && isLong(a.t) && !c.long && a.k !== "num") this.warn(`%${c.kind} prints only the low 16 bits of a long: use %l${c.kind}`, at);
+                take("%" + c.kind, (a) => isScalar(a.t), c.long ? (signed ? LONG : ULONG) : signed || c.kind === "c" ? INT : UINT);
+            }
+        }
+        if (k < args.length) this.fail(`${name} has too many arguments`, at);
+    }
+
+    // printf with a literal format becomes direct calls where possible: no
+    // format interpreter ends up in the program.
     private printf(args: Expr[], at: Tok): Expr {
-        const f = args.shift();
-        if (!f || f.k !== "addr" || !f.s.init || f.s.t.k !== "arr" || f.s.t.of.k !== "int") return this.fail("the format of printf must be a string literal", at);
-        const text = f.s.init.map((i) => i.n).slice(0, -1);
+        const text = this.literal(args[0]);
+        const list = text && this.conversions(text, at);
+        const direct = (c: Conversion) =>
+            !/[-+ ]/.test(c.flags) && c.width !== "*" && +c.width < 256 && c.precision === undefined && c.kind !== "p" && c.kind !== "o" &&
+            !(c.kind === "c" && c.width) && !(c.kind === "x" && !c.long && !["", "2", "4"].includes(c.width));
+        const hidden = (name: string) => this.scopes[0].names.get(name) ?? this.fail(`${name} is missing: include <stdio.h>`, at);
+        if (!list || !list.every((c) => Array.isArray(c) || direct(c))) {
+            if (!args.length || args[0].t.k !== "ptr") this.fail("printf needs a format", at);
+            const s = hidden("__pf_printf");
+            const ft = s.t as FuncType;
+            this.format("printf", ft, args, at);
+            const rest = args.slice(1).map((a) => {
+                if (!isScalar(a.t)) this.fail(`${typeName(a.t)} cannot be a variable argument`, at);
+                return a.t.k === "int" ? this.promote(a) : a;
+            });
+            return { k: "call", f: s, ft, args: [conv(args[0], ft.params[0].t), ...rest], t: ft.ret };
+        }
+        args.shift();
         const calls: Expr[] = [];
         const emit = (name: string, ...a: Expr[]) => {
-            const s = this.scopes[0].names.get(name) ?? this.fail(`${name} is missing: include <stdio.h>`, at);
+            const s = hidden(name);
             const ft = s.t as FuncType;
             calls.push({ k: "call", f: s, ft, args: a.map((x, n) => conv(x, ft.params[n].t)), t: ft.ret });
         };
@@ -1183,58 +1272,46 @@ export class Parser {
             else if (run.length) emit("__pf_str", this.value(this.lvalueOf(this.stringSym(run))));
             run = [];
         };
-        for (let n = 0; n < text.length; n++) {
-            const c = text[n];
-            if (c === 10) run.push(13, 10);
-            else if (c !== 37) run.push(c);
-            else {
-                const m = /^(-?)(0?)(\d*)(l?)([a-zA-Z%])/.exec(String.fromCharCode(...text.slice(n + 1, n + 12))) ?? this.fail("bad printf format", at);
-                n += m[0].length;
-                if (m[5] === "%") {
-                    run.push(37);
-                    continue;
+        for (const c of list) {
+            if (Array.isArray(c)) {
+                for (const x of c) x === 10 ? run.push(13, 10) : run.push(x);
+                continue;
+            }
+            const { kind } = c;
+            const a = args.shift() ?? this.fail("printf has too few arguments", at);
+            const width = +c.width;
+            const pad = num(c.flags.includes("0") ? 48 : 32, U8);
+            const w = num(width, U8);
+            if ("diux".includes(kind) && a.t.k !== "int" && a.t.k !== "ptr") this.fail(`%${kind} needs an integer`, at);
+            const i = a.t.k === "int" ? this.promote(a) : a;
+            const signed = "di".includes(kind);
+            if (isLong(i.t) && !c.long && i.k !== "num" && "dixu".includes(kind)) this.warn(`%${kind} prints only the low 16 bits of a long: use %l${kind}`, at);
+            if (c.long) {
+                flush();
+                if (kind === "x") emit("__pf_hexl", conv(i, ULONG), w, pad);
+                else if (signed && !(isSigned(i.t) && rangeOf(i)[0] >= 0)) emit("__pf_long", conv(i, LONG), w, pad);
+                else emit("__pf_ulong", conv(i, ULONG), w, pad, num(0, U8));
+            } else if ("diu".includes(kind)) {
+                flush();
+                const nonneg = signed && isSigned(i.t) && rangeOf(i)[0] >= 0;
+                if (signed && !nonneg) width ? emit("__pf_intw", conv(i, INT), w, pad) : emit("__pf_int", conv(i, INT));
+                else width ? emit("__pf_unsw", conv(i, UINT), w, pad) : emit("__pf_uns", conv(i, UINT));
+            } else if (kind === "x") {
+                flush();
+                if (width === 2) emit("__pf_hex2", conv(i, U8));
+                else if (width === 4) emit("__pf_hex4", conv(i, UINT));
+                else emit("__pf_hex", conv(i, UINT));
+            } else if (kind === "c") {
+                if (a.t.k !== "int") this.fail("%c needs a character", at);
+                if (a.k === "num") run.push(a.v & 255);
+                else {
+                    flush();
+                    emit("__pf_chr", conv(a, U8));
                 }
-                const a = args.shift() ?? this.fail("printf has too few arguments", at);
-                const width = +m[3];
-                const pad = num(m[2] ? 48 : 32, U8);
-                const w = num(width, U8);
-                if (m[1]) this.fail("printf does not support left alignment", at);
-                const kind = m[5].toLowerCase();
-                if ("di".includes(kind) || "ux".includes(kind)) {
-                    if (a.t.k !== "int" && a.t.k !== "ptr") this.fail(`%${m[5]} needs an integer`, at);
-                }
-                const i = a.t.k === "int" ? this.promote(a) : a;
-                const signed = "di".includes(kind);
-                if (isLong(i.t) && !m[4] && i.k !== "num" && "dixu".includes(kind)) this.warn(`%${m[5]} prints only the low 16 bits of a long: use %l${m[5]}`, at);
-                if (m[4]) {
-                    if (!"dixu".includes(kind)) this.fail(`printf does not support %l${m[5]}`, at);
-                    flush();
-                    if (kind === "x") emit("__pf_hexl", conv(i, ULONG), w, pad);
-                    else if (signed && !(isSigned(i.t) && rangeOf(i)[0] >= 0)) emit("__pf_long", conv(i, LONG), w, pad);
-                    else emit("__pf_ulong", conv(i, ULONG), w, pad, num(0, U8));
-                } else if ("diu".includes(kind)) {
-                    flush();
-                    const nonneg = signed && isSigned(i.t) && rangeOf(i)[0] >= 0;
-                    if (signed && !nonneg) width ? emit("__pf_intw", conv(i, INT), w, pad) : emit("__pf_int", conv(i, INT));
-                    else width ? emit("__pf_unsw", conv(i, UINT), w, pad) : emit("__pf_uns", conv(i, UINT));
-                } else if (kind === "x") {
-                    flush();
-                    if (width === 2) emit("__pf_hex2", conv(i, U8));
-                    else if (width === 4) emit("__pf_hex4", conv(i, UINT));
-                    else if (width) this.fail("printf supports %x, %02x and %04x", at);
-                    else emit("__pf_hex", conv(i, UINT));
-                } else if (kind === "c") {
-                    if (a.t.k !== "int") this.fail("%c needs a character", at);
-                    if (a.k === "num") run.push(a.v & 255);
-                    else {
-                        flush();
-                        emit("__pf_chr", conv(a, U8));
-                    }
-                } else if (kind === "s") {
-                    if (a.t.k !== "ptr") this.fail("%s needs a string", at);
-                    flush();
-                    width ? emit("__pf_strw", a, w) : emit("__pf_str", a);
-                } else this.fail(`printf does not support %${m[5]}`, at);
+            } else {
+                if (a.t.k !== "ptr") this.fail("%s needs a string", at);
+                flush();
+                width ? emit("__pf_strw", a, w) : emit("__pf_str", a);
             }
         }
         flush();
@@ -1263,6 +1340,17 @@ export class Parser {
             this.p++;
             const s = this.find(t.s);
             if (!s) {
+                if (t.s === this.longFormat.s.name) return this.lvalueOf(this.longFormat.s);
+                if (t.s === "__va_start") {
+                    const fn = this.fn;
+                    if (!fn || !(fn.sym.t as FuncType).variadic) return this.fail("va_start works only in a function with ...", t);
+                    if (fn.sym.naked) this.fail("va_start does not work in a __naked function", t);
+                    if (!fn.va) {
+                        fn.va = { name: "", asm: this.asmName(`_${fn.sym.name}__va`), kind: "var", t: ptr(U8), local: true, scope: [0, Infinity] };
+                        fn.locals.push(fn.va);
+                    }
+                    return this.lvalueOf(fn.va);
+                }
                 const rt = regVars[t.s];
                 if (rt) {
                     this.noteReg(t.s, false, t);
@@ -1273,6 +1361,7 @@ export class Parser {
             }
             if (s.kind === "enum") return num(s.v!, INT);
             if (s.kind === "typedef") return this.fail(`${t.s} is a type`, t);
+            if (s.format && !this.is("(")) this.longFormat.used = true; // called through a pointer
             if (s.kind === "func") return { k: "addr", s, off: 0, t: ptr(s.t) };
             return this.lvalueOf(s);
         }

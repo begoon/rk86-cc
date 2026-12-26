@@ -53,14 +53,19 @@ bunx rk86 hello.rk          # the terminal emulator
   and `unsigned long`, `_Bool`, pointers, arrays, `struct`, `union`, `enum`, `typedef`, function pointers.
 - All C statements, all initializers, prototypes and K&R definitions, and a
   full preprocessor.
+- Functions with variable arguments (`stdarg.h`), `sprintf`, `snprintf`,
+  `vprintf`, `vsprintf`, `vsnprintf`.
 - **Not supported:** `long long`, `float`, bit-fields, passing or returning a
-  struct by value, defining variadic functions. `printf` needs a literal
-  format, because it is turned into direct calls at compile time. Longs print with
-  `%ld`, `%lu` and `%lx`.
+  struct by value.
+- `printf` with a literal format becomes direct calls at compile time, so it is
+  small. A format computed at run time, `*`, a precision, or the flags `-`, `+`
+  and space bring in a format interpreter (about 1 KB, 1.6 KB if some format
+  may print a `long`), as do `sprintf` and the rest. Literal formats are checked
+  against the arguments. Hexadecimal digits are always upper-case.
 - Russian text in strings becomes KOI-7. Lower-case Latin codes show as
   Cyrillic on this machine, so use upper case or `--upper`.
 
-Headers: `rk86.h` (monitor, screen, keyboard, sound), `stdio.h`,
+Headers: `rk86.h` (monitor, screen, keyboard, sound), `stdio.h`, `stdarg.h`,
 `stdlib.h`, `string.h`, `stdint.h`, `stddef.h`, `stdbool.h`. Functions that
 are not used take no space.
 

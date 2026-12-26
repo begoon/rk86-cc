@@ -35,6 +35,11 @@ something there and the callee really changes them.
 
 So `int add(int a, int b) { return a + b; }` is `dad d / ret`.
 
+Variable arguments, those that match `...`, go on the CPU stack, and the caller
+takes them off again. `char` becomes `int`, and a `long` takes two words with the
+low one at the lower address. `va_start` gives the address of the first one, so
+a `va_list` is a plain pointer. The named arguments still travel in registers.
+
 Calls through a pointer have to fit in the registers, and assume that
 everything is destroyed.
 
@@ -107,6 +112,7 @@ code generator still knows only bytes and words.
 `bun test` runs compiled programs on a small 8080 simulator whose monitor
 stubs deliberately destroy every register they are allowed to.
 
+`test/variadic.test.ts` covers variable arguments and formatted output.
 `test/long.test.ts` checks every 32-bit operator against exact arithmetic.
 
 `test/fuzz.ts` writes random programs (those with odd seeds use longs), compiles each with this compiler and

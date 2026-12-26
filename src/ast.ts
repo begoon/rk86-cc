@@ -79,6 +79,7 @@ export interface Sym {
     defined?: boolean;
     def?: FuncDef;
     printf?: boolean;
+    format?: boolean; // takes a printf format in the parameter "format"
     naked?: boolean;
     helper?: string; // runtime helper source
     // Filled in by analysis.
@@ -95,6 +96,7 @@ export interface FuncDef {
     body: Stmt;
     file: string;
     line: number;
+    va?: Sym; // holds the address of the variable arguments, if va_start is used
     usesBC?: boolean; // reads or writes B, C or BC as register variables
 }
 

@@ -903,7 +903,12 @@ export class Gen {
             target: number;
             bc: boolean; // the place is in B or C
         }
-        const jobs: Arg[] = e.args.map((a, n) => {
+        // Variable arguments go on the stack, the last one first; the caller
+        // takes them off again.
+        const named = ft.params.length;
+        const pushes = e.args.slice(named).reverse().flatMap((a) => [...this.g16(a), ins("push", "h")]);
+        const words = e.args.length - named;
+        const jobs: Arg[] = e.args.slice(0, named).map((a, n) => {
             const p = pl[n];
             const byte = sizeOf(ft.params[n].t) === 1;
             const push = byte ? [...this.g8(a), ins("push", "psw")] : [...this.g16(a), ins("push", "h")];
@@ -971,19 +976,28 @@ export class Gen {
         let defs = ft.clobbers !== undefined ? ft.clobbers | FLAGS : callee && !reenters ? callee.defs : ALL;
         const res = resultPlace(ft);
         if (res) defs |= placeMask[res];
-        const go: Ins = { op: "call", to: e.p ? "__jump" : at !== undefined ? hex(at) : f!.asm, uses, defs, reenters, argSlots, extra: 60 };
+        if (words) defs |= DE | (res ? 0 : HL); // taking the arguments off the stack
+        const go: Ins = { op: "call", to: e.p ? "__jump" : at !== undefined ? hex(at) : f!.asm, uses, defs, reenters, argSlots, extra: 60, stackArgs: words > 0 };
+        const drop = (): Frag => {
+            if (words > 4 && (!res || res === "hl" || res === "a")) return [ins("xchg"), lxi("h", words * 2), ins("dad", "sp"), ins("sphl"), ins("xchg")];
+            if (!res || res === "hl" || res === "a") return Array.from({ length: words }, () => ins("pop", "d"));
+            return Array.from({ length: words * 2 }, () => ins("inx", "sp"));
+        };
 
         const list: string[] = reenters ? [...this.slots.keys()] : [];
-        const args = arrange(jobs)!;
+        const placed = arrange(jobs)!;
+        if (words && clobbers(pushes) & exposed(placed) & NOBC) this.fail("a register variable is overwritten by the variable arguments: copy it to an ordinary variable first");
+        const args = [...pushes, ...placed];
         const ret = res ? placeMask[res] & ~BC : 0;
         const wantBC = this.allocMask && ((clobbers(args) | defs) & this.allocMask) !== 0;
-        if (!wantBC && !list.length) return [...args, go];
+        if (!wantBC && !list.length) return [...args, go, ...drop()];
         const id = ++this.saveIds;
-        const wrap = (before: Frag, inner: Frag, l: string[]): Frag => [...before, { op: "save", id, list: l }, ...inner, go, { op: "restore", id, list: l, ret }];
+        const wrap = (before: Frag, inner: Frag, l: string[]): Frag => [...before, { op: "save", id, list: l }, ...inner, go, ...drop(), { op: "restore", id, list: l, ret }];
         const changed = e.args.some((a) => this.changesBC(a)) || (e.p && this.changesBC(e.p));
         if (!wantBC) return wrap([], args, list);
         list.push("bc");
         if (!changed) return wrap([], args, list);
+        if (words) throw new RejectAlloc();
         // The arguments change a register variable: save after computing them.
         if (list.length > 1) throw new RejectAlloc();
         const toBC = jobs.filter((j) => j.bc);
@@ -1278,6 +1292,13 @@ export class Gen {
             if (home === "bc") code.push({ op: "lhld", mem }, mov("b", "h"), mov("c", "l"));
             else code.push({ op: "lda", mem }, mov(home, "a"));
         });
+        const { va } = def;
+        if (va) {
+            // SP points at the return address; the variable arguments follow it.
+            code.push(lxi("h", 2), ins("dad", "sp"));
+            if (this.alloc.has(va)) code.push(mov("b", "h"), mov("c", "l"));
+            else code.push({ op: "shld", mem: { sym: va.asm, n: 0, size: 2 } });
+        }
         const fr = info.frame;
         if (fr) {
             this.exit = newLabel();

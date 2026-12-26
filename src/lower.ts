@@ -136,6 +136,23 @@ function simplifyStmt(s: Stmt): Stmt {
 const clone = (e: Expr) => mapExpr(e, (x) => x);
 const heavy = (e: Expr): boolean => (e.k === "bin" && (e.op === "*" || e.op === "/" || e.op === "%")) || children(e).some(heavy);
 
+// Formatted output leaves out its 32-bit half when no format needs it.
+function foldFeature(body: Stmt, unit: Unit): Stmt {
+    if (!mentions(body, unit.longFormat.s)) return body;
+    const prune = (s: Stmt): Stmt => {
+        switch (s.k) {
+            case "if":
+                // __long_format && x
+                if (s.c.k === "land" && s.c.l.k === "num") return prune({ ...s, c: s.c.l.v ? s.c.r : s.c.l });
+                return s.c.k === "num" ? prune(s.c.v ? s.a : (s.b ?? { k: "block", list: [] })) : { ...s, a: prune(s.a), b: s.b && prune(s.b) };
+            case "while": case "do": case "for": case "switch": return { ...s, body: prune(s.body) };
+            case "block": return { ...s, list: s.list.map(prune) };
+            default: return s;
+        }
+    };
+    return prune(mapStmt(body, (e) => (e.k === "sym" && e.s === unit.longFormat.s ? num(unit.longFormat.used ? 1 : 0, e.t) : e)));
+}
+
 function newTemp(f: FuncInfo, unit: Unit, t: CType): Sym {
     const v: Sym = { name: "", asm: unit.asmName(`_${f.sym.name}__t`), kind: "var", t, local: true, scope: [0, Infinity] };
     f.def.locals.push(v);
@@ -268,7 +285,7 @@ export function lower(unit: Unit, entry = "main"): Program {
         const def = s.def;
         const info: FuncInfo = { sym: s, def, calls: new Set(), indirect: false, scc: 0, recursive: false };
         infos.set(s, info);
-        def.body = simplifyStmt(def.body);
+        def.body = simplifyStmt(foldFeature(def.body, unit));
         lowerLongs(def, unit, (t) => newTemp(info, unit, t));
         narrowCounters(def);
         def.body = mapStmt(def.body, (e) => compound(e, (t) => newTemp(info, unit, t)));

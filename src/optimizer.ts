@@ -203,7 +203,7 @@ function removeDead(code: Ins[], ctx: OptContext): Ins[] {
     for (let k = code.length - 1; k >= 0; k--) {
         const i = code[k];
         const after = lv.out(i, live);
-        if (i.asm === undefined && !i.vol && !i.mem?.vol) {
+        if (i.asm === undefined && !i.vol && !i.mem?.vol && i.a !== "sp") {
             const store = i.a === "m" || i.op === "sta" || i.op === "shld" || i.op === "stax";
             const slotDead = i.mem?.sym !== undefined && lv.bit.has(i.mem.sym) && (after.slots & lv.bit.get(i.mem.sym)!) === 0n;
             const e = effects(i);
@@ -596,6 +596,7 @@ function trackValues(code: Ins[], ctx: OptContext): Ins[] {
                 const d = effects(i).defs;
                 for (const x of REGS) if (d & regMask[x]) r[x] = unknown();
                 setFlags(undefined);
+                if (i.stackArgs) st.stack = [];
                 if (!i.pure) forget();
                 if (i.reenters) st.mem.clear();
                 break;

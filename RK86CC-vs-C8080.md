@@ -10,13 +10,13 @@ TypeScript port of C8080, was not measured.)
 
 - **rk86-cc** makes faster and smaller code, follows C's arithmetic rules more
   closely, and gives direct access to registers and monitor calls.
-- **C8080** covers more of the language (variadic functions, structs by value), has a much
+- **C8080** passes structs by value, has a much
   larger library, runs on five machines, and has real games written with it.
 
 | choose | when the program needs |
 |---|---|
 | rk86-cc | speed or size on the RK86, recursion beside fast code, registers in C |
-| C8080 | `sprintf`, `malloc`, another machine, existing C8080 code |
+| C8080 | `malloc`, structs by value, another machine, existing C8080 code |
 
 **Read the numbers with this in mind:** the author of rk86-cc also wrote these
 benchmarks and checks, and rk86-cc had been fuzzed heavily before.
@@ -30,7 +30,7 @@ benchmarks and checks, and rk86-cc had been fuzzed heavily before.
 | Machines | Radio-86RK | Radio-86RK, CP/M, Specialist, Micro-80, Iskra 1080 |
 | Output | `.rk .rkr .pki .gam .bin .asm .lst` | `.bin`, `.rks`, `.asm`, `.lst` |
 | Low-level language | registers and `asm` inside C | CMM, a separate C-like assembler (`-m`) |
-| Library | monitor calls, strings, basic stdio and stdlib | adds full `printf` family, heap, `time`, console, graphics, unpacker |
+| Library | monitor calls, strings, the `printf` family, basic stdlib | adds heap, `time`, console, graphics, unpacker |
 | Tests | unit tests, differential fuzzer | sample programs in `tests/` |
 | Licence | MIT | GPL-3.0; library Apache-2.0 |
 
@@ -101,9 +101,16 @@ An empty program is 106 bytes with rk86-cc and 175 with C8080, which also
 clears memory and sets up a heap.
 
 A program that prints one number with `printf("%d\n", x)` is 231 bytes with
-rk86-cc and 1141 with C8080. That is a difference in features: C8080 links a
-real `printf`, which reads its format at run time. rk86-cc turns a literal
-format into direct calls while compiling and accepts nothing else.
+rk86-cc and 1141 with C8080. C8080 links a
+`printf` that reads its format at run time. rk86-cc turns a literal format into
+direct calls while compiling, and links its interpreter only for what those
+cannot do. Then the sizes are close, and with longs ours is larger:
+
+| whole program | rk86-cc | C8080 |
+|---|--:|--:|
+| `sprintf(b, "%d", x)` | 1086 | 1216 |
+| `sprintf(b, "%ld", 70000L)` | 1684 | 1222 |
+| `printf(f, x)`, `f` computed | 1619 | 1142 |
 
 ### Division
 
@@ -126,8 +133,6 @@ Checked by compiling and running small programs (`bench/features.ts`).
 
 | feature | rk86-cc | C8080 | C8080 `-S` |
 |---|---|---|---|
-| variadic function definitions | no | **yes** | **yes** |
-| `printf` with a computed format, `sprintf` | no | **yes** | **yes** |
 | `malloc` | no | **yes** | **yes** |
 | struct passed by value | no | **yes** | no |
 | recursion | **yes** | no | **yes** |
@@ -140,7 +145,8 @@ Checked by compiling and running small programs (`bench/features.ts`).
 | `long long`, `float` | no | declared, arithmetic fails | same |
 | bit-fields, compound literals, `_Static_assert` | no | no | no |
 
-Both handle 32-bit `long` with `%ld`, struct assignment, unions, 2-D arrays, static locals, `goto`,
+Both handle 32-bit `long` with `%ld`, variadic functions, `sprintf`, struct
+assignment, unions, 2-D arrays, static locals, `goto`,
 `for` declarations, `inline`, enums, typedefs, `volatile`, and macros with `#`
 and `##`. Plain `char` is unsigned in both.
 
@@ -179,10 +185,10 @@ They were reported to the author on 26 December 2026 as
 [alemorf/c8080#6](https://github.com/alemorf/c8080/issues/6), with two more:
 local array initializers, and function names that match Z80 registers (`hx`).
 
-rk86-cc's own record: its fuzzer (`test/fuzz.ts`) found about ten
-miscompilations during development, all fixed. The latest runs, after 32-bit
-`long` was added, compared 3700 random programs with the host compiler and found
-no difference. Fuzzing covers what the generator writes, not all of C: a stale
+rk86-cc's own record: its fuzzer (`test/fuzz.ts`) found about a
+dozen miscompilations during development, all fixed. The latest runs, after
+variadic functions were added, compared 2700 random programs with the host
+compiler and found no difference. Fuzzing covers what the generator writes, not all of C: a stale
 value read after a struct assignment was found by hand, and only then did the
 fuzzer learn to write struct assignments.
 
@@ -213,6 +219,6 @@ C8080_FLAGS=-A/path/to/c8080/include/sjasmplus.macos just compare /path/to/c8080
 
 ## What rk86-cc could take next
 
-1. Variadic functions, `sprintf`, and `printf` with a computed format.
-2. Passing structs by value.
+1. Passing structs by value.
+2. `malloc`.
 3. One division for `/` and `%` on signed values and on longs.
