@@ -94,6 +94,11 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 - About 3,800 programs: no bug in the compiler. The one difference came from the generator, which wrote `int v = v`; 400 programs made after the fix are clean under clang's memory, address and undefined-behaviour sanitizers. gcc's do not notice an unset variable.
 - A program takes about 2.5 times as long to compile and compare as before.
 
+## 17. Compile time
+- Over 95% of the time on large functions goes into trying register allocations, each a full compile of the function. The search came back to the same allocation in different orders; it is now compiled once.
+- 306 programs (the examples and 300 random ones) give the same code as before, in 27% less time. Lantern and Tally hardly change: they compile in under a second and repeat little.
+- What is left is the cost of one attempt: value tracking and liveness, which run about four rounds each.
+
 ## Not planned
 - `long long`, `float`, and other machines: large, and of little use on the RK86.
 

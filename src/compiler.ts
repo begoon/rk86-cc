@@ -45,7 +45,8 @@ function weigh(code: Ins[]): number {
 }
 
 function compileFunction(prog: Program, info: FuncInfo, done: Map<Sym, FuncCode>): FuncCode {
-    const attempt = (alloc: Alloc): { code: Ins[]; cost: number; gen: Gen; ctx: OptContext } | undefined => {
+    type Attempt = { code: Ins[]; cost: number; gen: Gen; ctx: OptContext } | undefined;
+    const compileWith = (alloc: Alloc): Attempt => {
         try {
             const gen = new Gen(prog, info, alloc, done);
             const ctx: OptContext = { slots: gen.slots, retUses: gen.retUses() };
@@ -57,6 +58,13 @@ function compileFunction(prog: Program, info: FuncInfo, done: Map<Sym, FuncCode>
             if (e instanceof RejectAlloc) return undefined;
             throw e;
         }
+    };
+    // The search below comes back to the same allocation in different orders.
+    const tried = new Map<string, Attempt>();
+    const attempt = (alloc: Alloc): Attempt => {
+        const key = [...alloc].map(([s, r]) => `${s.asm}=${r}`).sort().join();
+        if (!tried.has(key)) tried.set(key, compileWith(alloc));
+        return tried.get(key);
     };
     let best = attempt(new Map())!;
     let alloc: Alloc = new Map();
