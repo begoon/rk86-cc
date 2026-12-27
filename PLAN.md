@@ -63,6 +63,16 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 ## 10. Release 0.4.0 (done)
 - What landed since 0.3.0: flexible array members, `ctype.h`, one-byte enums (`sizeof` of an enum can be 1), locals that hold one constant, Tally.
 
+## 11. DE as a variable register (measured, not worth it)
+- An estimate from execution counts, taking the best variable for DE in every loop and counting its memory accesses as free: about 1% on Lantern and on Tally. `dad d` is the only cheap way to index, so nearly every hot loop needs DE for that.
+- `flood` with `i` in DE, written by hand: Lantern's demo is 0.3% faster.
+- Loops over two pointers do gain (`strings` 38%), but not because of DE: the second pointer is in HL already, and is stored and loaded again on every pass.
+
+## 12. Values kept around a loop (done)
+- The optimizer forgot at the top of a loop what the registers held. Now a value that is in the same place on entry and at every jump back is kept (`DESIGN.md`), so `lhld p; inx h; shld p` becomes `inx h`.
+- `strings` 152697 → 96237 T-states and 28 bytes smaller. Lantern 7537 → 7462 bytes, the demo 0.4% faster; Tally 12660 → 12592 bytes.
+- Register allocation still tries only B, C and BC; HL and DE keep a variable through a loop when the code happens to leave it there.
+
 ## Not planned
 - `long long`, `float`, and other machines: large, and of little use on the RK86.
 

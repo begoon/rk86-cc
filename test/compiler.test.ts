@@ -217,6 +217,25 @@ describe("signed comparisons of small values", () => {
         expect(exec(program).out).toBe(xs.flatMap((x) => xs.map((w) => String(+(x < w - 1) + 2 * +(x - 2 >= w) + 4 * +(x - 3 < w - 1)))).join("")));
 });
 
+describe("values kept around a loop", () => {
+    const copy = "char a[9], b[9]; void copy(char *d, const char *s) { while ((*d = *s) != 0) { d++; s++; } }";
+    const cmp = "char a[9], b[9]; int cmp(const char *p, const char *q) { while (*p && *p == *q) { p++; q++; } return *p - *q; }";
+    const asm = (src: string, main: string, name: string) => build(`${src}\nint main(void) { ${main} return 0; }`).asm.split(/\n(?=_\w+:)/).find((x) => x.startsWith(`_${name}:`)) ?? "";
+    test("two pointers stay in registers", () => {
+        expect(asm(copy, "copy(a, b);", "copy")).not.toMatch(/lhld|shld/);
+        expect(asm(cmp, "return cmp(a, b);", "cmp")).not.toMatch(/lhld|shld/);
+    });
+    test("what changes on the way round is not taken for granted", () =>
+        expect(output(`int g = 3, t[4] = { 1, 2, 3, 4 };
+unsigned fib(char n) { unsigned a = 0, b = 1; while (n--) { unsigned c = a + b; a = b; b = c; } return a; }
+int late(int n) { int p = 7, q = 7, s = 0; do { s = s * 3 + p - q; if (n == 2) q = 5; p = 7; } while (--n); return s; }
+int seen(int *p) { int s = 0; char k; for (k = 0; k < 4; k++) { s += g; *p += k; s = s * 2 + g; } return s; }
+int nest(void) { int i, j, x = 1, y = 1, s = 0; for (i = 0; i < 3; i++) { for (j = 0; j < 3; j++) { s += x == y; if (j == i) x++; } y = x; } return s * 100 + x; }
+int back(int n) { int x = 1, y = 1; again: if (x != y) return n * 10 + y; if (n > 3) y = 2; n++; goto again; }
+int swap(void) { int *p = t, *q = t + 2, *u; char k; int s = 0; for (k = 0; k < 5; k++) { s = s * 3 + *p; u = p; p = q; q = u; } return s; }
+int main(void) { printf("%u %d %d %d %d %d", fib(20), late(4), seen(&g), nest(), back(0), swap()); return 0; }`)).toBe("6765 2 161 604 52 181"));
+});
+
 describe("copies that are only read", () => {
     const source = `unsigned digits(unsigned n, const unsigned *p) {
     unsigned d = 0;
@@ -228,8 +247,8 @@ describe("copies that are only read", () => {
 }
 const unsigned powers[] = { 100, 10, 1 };`;
     test("a word in BC is subtracted from BC, not copied to DE first", () => {
-        const text = build(`${source}\nint main(void) { return digits(987, powers); }`).asm;
-        const f = text.split(/\n(?=_\w+:)/).find((x) => x.startsWith("_digits:")) ?? "";
+        const text = build("unsigned a[9], g; void tick(unsigned i) { a[i] = g++; }\nunsigned rest(unsigned n, unsigned m) { char k; for (k = 0; k < 3; k++) { g -= m; tick(k); a[k] -= m; } return n; }\nint main(void) { return rest(987, 10); }").asm;
+        const f = text.split(/\n(?=_\w+:)/).find((x) => x.startsWith("_rest:")) ?? "";
         expect(f).toMatch(/sbb\s+b/);
         expect(f).not.toMatch(/mov\s+[de], [bc]/);
     });

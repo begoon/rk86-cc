@@ -4,9 +4,9 @@ A comparison with [C8080](https://github.com/alemorf/c8080) by Aleksey
 Morozov, a C compiler for the 8080 written in C++. Measured on 26 December
 2026 against its commit `c1c443f` (19 July 2026), built from source, and
 rk86-cc 0.1.0; the rows of the language table for structs by value, compound
-literals, `_Static_assert` and `malloc`, and the kernel table, come from
-rk86-cc 0.3.0. The C8080 side was measured again then, on
-Linux, with the same results.
+literals, `_Static_assert` and `malloc` come from rk86-cc 0.3.0, and the
+kernel table from `master` after 0.4.0. The C8080 side was measured again
+with 0.3.0, on Linux, with the same results.
 ([c8080-js](https://github.com/begoon/c8080-js), the TypeScript port of
 C8080, was not measured: it has a code generator of its own, computes `long`
 in 16 bits, and cannot assemble most of C8080's library.)
@@ -83,17 +83,17 @@ matched the host's C compiler.
 | kernel | rk86-cc, T-states | bytes | C8080, T-states | bytes | C8080 time / ours |
 |---|--:|--:|--:|--:|--:|
 | long_digits | 51947 | 647 | 307199 | 468 | 5.91x |
-| long_sum | 232275 | 521 | 987727 | 614 | 4.25x |
+| long_sum | 231488 | 522 | 987727 | 614 | 4.27x |
 | long_hash | 142275 | 390 | 413129 | 498 | 2.90x |
-| divide_digits | 79060 | 251 | 223369 | 343 | 2.83x |
+| divide_digits | 79006 | 248 | 223369 | 343 | 2.83x |
+| strings | 96237 | 293 | 252595 | 436 | 2.62x |
 | divide_plain | 57473 | 253 | 112343 | 343 | 1.95x |
 | crc16 | 72270 | 229 | 141198 | 337 | 1.95x |
 | fib_recursive (C8080 with `-S`) | 176634 | 130 | 334529 | 289 | 1.89x |
-| strings | 152697 | 321 | 252595 | 436 | 1.65x |
-| bubble_sort | 332951 | 283 | 480458 | 380 | 1.44x |
+| bubble_sort | 330071 | 279 | 480458 | 380 | 1.46x |
 | matrix_int | 129211 | 438 | 186294 | 573 | 1.44x |
 | sieve | 880983 | 230 | 1115558 | 307 | 1.27x |
-| life | 1230559 | 641 | 1523262 | 914 | 1.24x |
+| life | 1225183 | 639 | 1523262 | 914 | 1.24x |
 | screen_fill | 789839 | 245 | 974305 | 319 | 1.23x |
 | switch_vm | 55344 | 273 | 65953 | 386 | 1.19x |
 | structs | 123119 | 347 | 135887 | 448 | 1.10x |

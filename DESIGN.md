@@ -96,6 +96,13 @@ ROM may need different lists.
 Variables are given B, C or BC by trial: each promising choice is compiled and
 costed, with loops weighted, and the cheapest is kept.
 
+Value tracking knows which registers and variables hold the same value, and
+keeps that around loops. At the top of a loop it first believes what holds on
+entry, and checks it at every jump back; what turns out wrong is given up and
+the pass runs again, until everything it believed is true. So a pointer that is
+in HL or DE all the way round is neither stored nor loaded, though only B, C and
+BC are allocated to variables.
+
 ## 32-bit integers
 
 A `long` does not fit in the registers together with anything else, so longs

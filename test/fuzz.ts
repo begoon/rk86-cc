@@ -389,6 +389,41 @@ function generate(seed: number, wide: boolean): { rk: string; host: string } {
             const t = pick(types.filter((x) => x !== "signed char"));
             const n = 1 + rnd(9);
             const form = rnd(5);
+            if (form === 4 && rnd(2)) {
+                // two pointers, or two values, that move together or change places
+                const a = arrays.length ? pick(arrays) : undefined;
+                if (a && rnd(2)) {
+                    const b = pick(arrays.filter((x) => x.t === a.t));
+                    const [p, q, c] = [`to${id}`, `fr${id}`, `left${id}`];
+                    const m = Math.min(n, a.n, b.n);
+                    decl(`${ind}{ `, a.t, `*${p} = ${a.name}, *${q} = ${b.name};`);
+                    const old = H[a.t];
+                    const sum = pureBody ? "z" : "g_sum";
+                    const swap = rnd(3) === 0; // before any of them moves on
+                    both(`${ind}  char ${c} = ${m};`, `${ind}  u8 ${c} = ${m};`);
+                    both(`${ind}  while (${c}) {`);
+                    if (swap) both(`${ind}    { ${a.t} *t = ${p}; ${p} = ${q}; ${q} = t; }`, `${ind}    { ${old} *t = ${p}; ${p} = ${q}; ${q} = t; }`);
+                    if (!pureBody && rnd(3)) both(`${ind}    *${p} = *${q};`);
+                    both(`${ind}    ${sum} += *${p};`, `${ind}    ${sum} = (u16)(${sum} + *${p});`);
+                    if (rnd(3) === 0) stmt(0, ind + "    ", ret);
+                    if (rnd(4) === 0) both(`${ind}    if (*${p} == *${q}) break;`);
+                    both(`${ind}    ${p}++; ${q}++; ${c}--;`);
+                    return both(`${ind}} }`);
+                }
+                const [x, y, c] = [`was${id}`, `now${id}`, `left${id}`];
+                const e = expr(1);
+                const sum = pureBody ? "z" : "g_sum";
+                decl(`${ind}{ `, t, `${x} = ${rnd(100)}, ${y} = ${rnd(100)};`);
+                both(`${ind}  char ${c} = ${n};`, `${ind}  u8 ${c} = ${n};`);
+                both(`${ind}  do {`);
+                both(`${ind}    ${x} = ${y};`);
+                if (rnd(2)) both(`${ind}    if (${sum} & 1) ${y}++;`);
+                else both(`${ind}    ${y} = ${e.rk};`, `${ind}    ${y} = (${H[t]})${e.host};`);
+                if (rnd(2)) stmt(0, ind + "    ", ret);
+                both(`${ind}    ${sum} += ${x} ^ ${y};`, `${ind}    ${sum} = (u16)(${sum} + (${x} ^ ${y}));`);
+                both(`${ind}  } while (--${c});`);
+                return both(`${ind}}`);
+            }
             if (form === 4) {
                 // a pointer walk
                 const a = arrays.length ? pick(arrays) : undefined;

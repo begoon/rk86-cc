@@ -264,6 +264,47 @@ function meet(x: State, y: State): State {
     return { r, mem, stack, z: x.z !== undefined && y.z !== undefined ? both(x.z, y.z) : undefined, cy0: x.cy0 && y.cy0 };
 }
 
+// The same state with new names for the values that are not constants.
+const isConst = (id: string) => id[0] === "#" || id[0] === "<" || id[0] === ">";
+function renamed(s: State): State {
+    const names = new Map<string, string>();
+    const name = (id: string) => {
+        if (isConst(id)) return id;
+        let n = names.get(id);
+        if (n === undefined) names.set(id, (n = unknown()));
+        return n;
+    };
+    const r: Regs = {};
+    for (const k of REGS) r[k] = name(s.r[k]);
+    return { r, mem: new Map([...s.mem].map(([k, v]) => [k, name(v)])), stack: s.stack.map(([a, b]) => [name(a), name(b)]), z: s.z === undefined ? undefined : name(s.z), cy0: s.cy0 };
+}
+// Variables in memory whose value is nowhere else say nothing.
+function dropLone(s: State) {
+    const seen = new Map<string, number>();
+    const all = [...Object.values(s.r), ...s.mem.values(), ...s.stack.flat(), ...(s.z === undefined ? [] : [s.z])];
+    for (const id of all) seen.set(id, (seen.get(id) ?? 0) + 1);
+    for (const [k, id] of s.mem) if (!isConst(id) && seen.get(id) === 1) s.mem.delete(k);
+}
+// Is everything that x says about constants and equal places true in y too?
+function holds(x: State, y: State): boolean {
+    const match = new Map<string, string>();
+    const same = (a: string, b: string | undefined) => {
+        if (b === undefined) return false;
+        if (isConst(a)) return a === b;
+        const old = match.get(a);
+        if (old === undefined) match.set(a, b);
+        return old === undefined || old === b;
+    };
+    return (
+        REGS.every((k) => same(x.r[k], y.r[k])) &&
+        [...x.mem].every(([k, v]) => same(v, y.mem.get(k))) &&
+        x.stack.length === y.stack.length &&
+        x.stack.every((p, n) => same(p[0], y.stack[n][0]) && same(p[1], y.stack[n][1])) &&
+        (x.z === undefined || same(x.z, y.z)) &&
+        (!x.cy0 || y.cy0)
+    );
+}
+
 const byteId = (n: number) => "#" + (n & 0xff);
 function immIds(i: Imm): [string, string] {
     return i.sym === undefined ? [byteId(i.n >> 8), byteId(i.n)] : [`>${i.sym}|${i.n}`, `<${i.sym}|${i.n}`];
@@ -281,16 +322,35 @@ function pairImm(hi: string, lo: string): Imm | undefined {
 }
 const keyOf = (m: Mem | Imm, d = 0) => `${m.sym ?? ""}|${m.n + d}`;
 
+// At the top of a loop the pass first believes what holds on entry, and checks
+// that at every jump back. What turns out wrong is given up and the pass runs
+// again, until all it believed is true; only that run counts.
+const MAX_RUNS = 12;
 function trackValues(code: Ins[], ctx: OptContext): Ins[] {
     const lv = new Liveness(code, ctx);
+    const believed = new Map<string, State>();
+    for (let n = 0; n < MAX_RUNS; n++) {
+        const out = trackOnce(code, ctx, lv, believed);
+        if (out) return out;
+    }
+    return trackOnce(code, ctx, lv, undefined)!;
+}
+
+// One run. "believed" has what is still thought to hold at the labels that are
+// jumped back to; without it nothing is. Undefined when some of it was wrong.
+function trackOnce(code: Ins[], ctx: OptContext, lv: Liveness, believed: Map<string, State> | undefined): Ins[] | undefined {
+    let wrong = false;
+    const wrongs = new Map<string, State>(); // and what is left of it
+    const tops = new Map<string, State>(); // what this run took to hold there
     const at = new Map<string, number>();
     code.forEach((i, n) => i.op === "label" && at.set(i.to!, n));
     const backward = new Set<string>();
+    const anything = new Set<string>(); // labels reached in ways not seen here
     code.forEach((i, n) => {
         if (i.op === "label") return;
         if (i.to !== undefined && at.has(i.to) && at.get(i.to)! <= n) backward.add(i.to);
-        if (i.asm !== undefined && i.to !== undefined) backward.add(i.to);
-        i.targets?.forEach((t) => backward.add(t));
+        if (i.asm !== undefined && i.to !== undefined) anything.add(i.to);
+        i.targets?.forEach((t) => anything.add(t));
     });
     const pending = new Map<string, State>();
     const saved = new Map<number, State>();
@@ -313,13 +373,28 @@ function trackValues(code: Ins[], ctx: OptContext): Ins[] {
         const i = code[k];
         if (i.op === "label") {
             const p = pending.get(i.to!);
-            if (i.asm !== undefined || backward.has(i.to!)) s = newState();
+            if (i.asm !== undefined || anything.has(i.to!)) s = newState();
             else if (p) s = s ? meet(s, p) : p;
-            else if (!s) s = newState();
+            if (backward.has(i.to!) && !anything.has(i.to!)) {
+                const b = believed?.get(i.to!);
+                if (!believed) s = newState();
+                else if (b) s = s ? meet(s, b) : renamed(b);
+                if (s) {
+                    dropLone(s);
+                    tops.set(i.to!, copy(s));
+                }
+            }
             out.push(i);
             continue;
         }
-        if (!s) s = newState();
+        // Not reached, as far as this run knows.
+        if (!s) {
+            if (i.asm !== undefined) s = newState();
+            else {
+                out.push(i);
+                continue;
+            }
+        }
         const st: State = s;
         const r = st.r;
         const live = lv.after[k].regs;
@@ -361,7 +436,7 @@ function trackValues(code: Ins[], ctx: OptContext): Ins[] {
             st.stack = [];
             if (i.to !== undefined && at.has(i.to)) pending.set(i.to, newState());
             out.push(i);
-            if (isExit(i)) s = null;
+            if (isExit(i)) s = newState();
             continue;
         }
 
@@ -652,13 +727,24 @@ function trackValues(code: Ins[], ctx: OptContext): Ins[] {
             }
         }
         out.push(i);
-        if (i.to !== undefined && (i.op === "jmp" || isCondJump(i)) && !backward.has(i.to)) {
-            const p = pending.get(i.to);
-            pending.set(i.to, p ? meet(p, st) : copy(st));
+        if (i.to !== undefined && (i.op === "jmp" || isCondJump(i)) && at.has(i.to) && !anything.has(i.to)) {
+            if (at.get(i.to)! > k) {
+                const p = pending.get(i.to);
+                pending.set(i.to, p ? meet(p, st) : copy(st));
+            } else if (believed) {
+                const top = tops.get(i.to);
+                if (!top || !holds(top, st)) {
+                    // Not even reached before, or less is true than was thought.
+                    const known = wrongs.get(i.to) ?? top;
+                    wrongs.set(i.to, known ? meet(known, st) : copy(st));
+                    wrong = true;
+                }
+            }
         }
         if (isExit(i)) s = null;
     }
-    return out;
+    if (!wrong) return out;
+    for (const [to, state] of wrongs) believed!.set(to, renamed(state));
 }
 
 // ---------------------------------------------------------------- peepholes
