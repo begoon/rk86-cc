@@ -32,10 +32,28 @@ jobs:
       - name: Unit tests
         run: bun test
 
-      # Fresh seeds on every run, far from the ones used by hand: a failure
-      # prints its seed, and `just fuzz 1 <seed>` reproduces it.
+  # 400 programs in four parts that run side by side. Fresh seeds on every run,
+  # far from the ones used by hand: a failure prints its seed, and
+  # `just fuzz 1 <seed>` reproduces it.
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
       - name: Fuzz against the host C compiler
         run: |
-          seed=$((10000000 + GITHUB_RUN_NUMBER * 1000))
-          echo "seeds $seed to $((seed + 399))"
-          bun test/fuzz.ts 400 "$seed"
+          seed=$((10000000 + GITHUB_RUN_NUMBER * 1000 + ${{ matrix.part }} * 100))
+          echo "seeds $seed to $((seed + 99))"
+          bun test/fuzz.ts 100 "$seed"
