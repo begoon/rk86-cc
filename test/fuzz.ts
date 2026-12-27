@@ -682,11 +682,13 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
     both("  initializers(33, 1234);");
     both("  control();");
     both("  loops();");
+    both("  lives();");
     both("}");
     initializers();
     control();
     loops();
-    return { rk: "void initializers(char v, int w); void control(void); void loops(void);\n" + rk, host: "void initializers(unsigned char v, short w); void control(void); void loops(void);\n" + host };
+    lives();
+    return { rk: "void initializers(char v, int w); void control(void); void loops(void); void lives(void);\n" + rk, host: "void initializers(unsigned char v, short w); void control(void); void loops(void); void lives(void);\n" + host };
 
     // Jumps of every kind (switch with cases inside loops, goto into and out of
     // blocks, break, continue), pointers to rows, to pointers and to functions,
@@ -702,7 +704,7 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
         const same = (f: (m: string, r: string, sig: string, c: string) => string) => both(f(M, R, signature(false), "char"), f(H[M], H[R], signature(true), "u8"));
         structs = [];
         ptrs = [];
-        both("#define BURN (fuel ? fuel-- : 0)");
+        both("#define BURN (fuel ? fuel-- : 0)\n#define BURN_LEFT (left ? left-- : 0)");
         same((m) => `${m} mat[3][4] = { { 1, 2, 3 }, { 100, 90, 80, 70 }, { 5 } };`);
         for (let n = 0; n < 3; n++) {
             both(`${R} o${n}(${params.map((t, k) => `${t} ${"ab"[k]}`).join(", ")}) {`, `${H[R]} o${n}(${params.map((t, k) => `${H[t]} ${"ab"[k]}`).join(", ")}) {`);
@@ -891,6 +893,108 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
         both(`  for (i = 0; i < 9; i++) { ${print(R)}(c0(i * 29, i)); ${print(R)}(c1(7 - i, i * 99)); }`);
         both(`  for (i = 0; i < 3; i++) for (j = 0; j < 4; j++) ${print(M)}(mat[i][j]);`);
         both("}");
+    }
+
+    // Many variables declared together, each needed for a short while: they share
+    // registers, and a value may survive only along a goto, a continue, a case or
+    // an assignment that does not always happen.
+    function lives() {
+        const line = (x: string) => both(x.replace(/@(.*?)@/g, "$1"), x.replace(/@(.*?)@/g, (_, t: T) => H[t]));
+        line("@unsigned@ seen; @char@ left; @unsigned@ note(@int@ v) { seen = (@unsigned@)(seen * 31 + v); return seen & 7; }");
+        const count = 4;
+        for (let f = 0; f < count; f++) {
+            const vars = Array.from({ length: 4 + rnd(4) }, (_, n) => ({ name: `v${n}`, t: pick(["int", "int", "unsigned", "char"] as const) }));
+            // Only variables that surely have a value are read. Setting them late keeps
+            // them from being needed together at the start.
+            let ready = new Set<string>();
+            const common = (...sets: Set<string>[]) => new Set([...sets[0]].filter((v) => sets.every((x) => x.has(v))));
+            const any = () => (ready.size ? pick([...ready]) : "n");
+            const atom = () => (rnd(5) ? any() : pick(["n", `${rnd(99)}`]));
+            const val = () => (rnd(3) ? `${atom()} ${pick(["+", "-", "^", "&", "|"])} ${atom()}` : rnd(4) ? atom() : `note(${any()})`);
+            const set = () => {
+                const v = pick(vars);
+                const text = `${v.name} = (@${v.t}@)(${val()})`;
+                last = v.name;
+                return text;
+            };
+            let last = "";
+            const assign = () => {
+                const text = set();
+                ready.add(last);
+                return text;
+            };
+            const test = () => {
+                const c = `(@int@)${any()} ${pick(["<", ">", "==", "!="])} ${rnd(60)}`;
+                return rnd(3) ? c : pick([`${c} && (${set()})`, `${c} || (${set()})`, `(${c} ? (${set()}) : ${any()})`, `!(${c} && (${set()}))`]);
+            };
+            const labels = Array.from({ length: 2 + rnd(2) }, (_, n) => ({ name: `L${n}`, placed: undefined as Set<string> | undefined, from: [] as Set<string>[] }));
+            const block = (d: number, ind: string, loop: boolean, inner: boolean) => {
+                for (let k = 1 + rnd(3); k > 0; k--) step(d, ind, loop, inner);
+            };
+            // loop: continue is allowed; inner: break is
+            const step = (d: number, ind: string, loop: boolean, inner: boolean) => {
+                switch (rnd(d > 0 ? 14 : 8)) {
+                    case 0: case 1: case 2: return line(`${ind}${assign()};`);
+                    case 3: case 4: return line(`${ind}note(${any()});`);
+                    case 5: return line(`${ind}if (${test()}) ${inner && rnd(2) ? "break" : loop ? "continue" : set()};`);
+                    case 6: {
+                        const c = test();
+                        const l = pick(labels);
+                        if (l.placed && [...l.placed].some((v) => !ready.has(v))) return;
+                        if (!l.placed) l.from.push(new Set(ready));
+                        return line(`${ind}if (BURN_LEFT && (${c})) goto ${l.name};`);
+                    }
+                    case 7: return line(`${ind}${pick(["if (", "note("])}${test()}) ${rnd(2) ? `${set()};` : ";"}`.replace(/^(\s*note\(.*\)) (.*);$/, "$1; $2;"));
+                    case 8: case 9: {
+                        line(`${ind}if (${test()}) {`);
+                        const before = new Set(ready);
+                        block(d - 1, ind + "  ", loop, inner);
+                        const one = ready;
+                        ready = before;
+                        line(`${ind}} else {`);
+                        block(d - 1, ind + "  ", loop, inner);
+                        ready = common(one, ready);
+                        return line(`${ind}}`);
+                    }
+                    case 10: case 11: case 12: {
+                        const kind = rnd(3);
+                        if (kind === 0) line(`${ind}while (BURN_LEFT && (${test()})) {`);
+                        else if (kind === 1) line(`${ind}do {`);
+                        else line(`${ind}for (${assign()}; BURN_LEFT && (${test()}); ${set()}) {`);
+                        const before = new Set(ready);
+                        block(d - 1, ind + "  ", true, true);
+                        ready = before;
+                        return line(kind === 1 ? `${ind}} while (BURN_LEFT && (${test()}));` : `${ind}}`);
+                    }
+                    default: {
+                        line(`${ind}switch (${any()} & 3) {`);
+                        const before = new Set(ready);
+                        for (const c of ["case 0", "case 2", rnd(2) ? "default" : "case 3"]) {
+                            ready = new Set(before);
+                            line(`${ind}${c}:`);
+                            block(d - 1, ind + "  ", loop, true);
+                            if (rnd(2)) line(`${ind}  break;`);
+                        }
+                        ready = before;
+                        return line(`${ind}}`);
+                    }
+                }
+            };
+            line(`@int@ live${f}(@int@ n, @char@ m) {`);
+            for (const v of vars) line(`  @${v.t}@ ${v.name};`);
+            for (const l of labels) {
+                block(2, "  ", false, false);
+                line(`${l.name}: ;`);
+                l.placed = ready = common(ready, ...l.from);
+                ready = new Set(ready);
+            }
+            block(2, "  ", false, false);
+            line(`  return note(${any()});`);
+            line("}");
+        }
+        line("void lives(void) { @char@ k;");
+        for (let f = 0; f < count; f++) line(`  for (k = 0; k < 6; k++) { left = 20; live${f}(k * 13, 40 - k); } P(seen);`);
+        line("}");
     }
 
     // Arrays indexed by loop counters: every kind of counter and limit, rows,

@@ -5,7 +5,7 @@ Morozov, a C compiler for the 8080 written in C++. Measured on 26 December
 2026 against its commit `c1c443f` (19 July 2026), built from source, and
 rk86-cc 0.1.0; the rows of the language table for structs by value, compound
 literals, `_Static_assert` and `malloc` come from rk86-cc 0.3.0, and the
-kernel table from 0.5.0. The C8080 side was measured again
+kernel table from 0.5.0 (`sieve` from the version after it). The C8080 side was measured again
 with 0.3.0, on Linux, with the same results.
 ([c8080-js](https://github.com/begoon/c8080-js), the TypeScript port of
 C8080, was not measured: it has a code generator of its own, computes `long`
@@ -94,7 +94,7 @@ matched the host's C compiler.
 | crc16 | 72270 | 227 | 141198 | 337 | 1.95x |
 | fib_recursive (C8080 with `-S`) | 176634 | 130 | 334529 | 289 | 1.89x |
 | matrix_int | 105629 | 490 | 186294 | 573 | 1.76x |
-| sieve | 727945 | 242 | 1115558 | 307 | 1.53x |
+| sieve | 607913 | 225 | 1115558 | 307 | 1.84x |
 | switch_vm | 55344 | 273 | 65953 | 386 | 1.19x |
 | structs | 122384 | 341 | 135887 | 448 | 1.11x |
 

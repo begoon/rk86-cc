@@ -3,6 +3,7 @@ import { sizeOf, isScalar, symSize, type DataItem, type FuncType, type Sym } fro
 import { Gen, RejectAlloc, resetLabels, type Alloc, type FuncCode } from "./codegen.ts";
 import { ALL, FLAGS, bytes, effects, hex, placeMask, text, tstates, type Ins } from "./ins.ts";
 import { CError } from "./lexer.ts";
+import { conflicts } from "./live.ts";
 import { LinkError, lower, type FuncInfo, type Program } from "./lower.ts";
 import { finish, optimize, type OptContext } from "./optimizer.ts";
 import { Parser } from "./parser.ts";
@@ -126,7 +127,9 @@ function allocate(prog: Program, info: FuncInfo, done: Map<Sym, FuncCode>, order
             .filter((s) => !s.escaped && isScalar(s.t) && sizeOf(s.t) <= 2 && !s.t.vol && !(s.onStack && !s.param) && heat.has(s.asm))
             .sort((x, y) => heat.get(y.asm)! - heat.get(x.asm)!)
             .slice(0, 8);
-        const overlap = (a: Sym, b: Sym) => a.scope![0] < b.scope![1] && b.scope![0] < a.scope![1];
+        // Variables of separate blocks, or never needed at the same time, can share a register.
+        const conflict = conflicts(def);
+        const overlap = (a: Sym, b: Sym) => a.scope![0] < b.scope![1] && b.scope![0] < a.scope![1] && (!conflict || conflict(a, b));
         const grow = (order: Sym[]) => {
             let cur: Alloc = new Map();
             let at = best0;

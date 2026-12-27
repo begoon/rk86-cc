@@ -88,6 +88,7 @@ ROM may need different lists.
 | `long.ts` | 32-bit values turned into words and helper calls |
 | `lower.ts` | reachability, call graph, recursion, narrow and countdown loops |
 | `pointers.ts` | loops that index arrays, rewritten to walk them with a pointer |
+| `live.ts` | which variables are needed at the same time |
 | `codegen.ts` | several sequences for every expression; the cheapest valid one wins |
 | `optimizer.ts` | value tracking, dead code, jumps, tail calls |
 | `ins.ts` | what every instruction reads, writes and costs |
@@ -95,7 +96,10 @@ ROM may need different lists.
 | `compiler.ts` | register allocation, memory layout, assembly |
 
 Variables are given B, C or BC by trial: each promising choice is compiled and
-costed, with loops weighted, and the cheapest is kept.
+costed, with loops weighted, and the cheapest is kept. Two variables may share a
+register if they belong to separate blocks, or if `live.ts` finds that they are
+never needed at the same time. It works on whole expressions, so variables of
+one expression never share, and it leaves functions with `asm` alone.
 
 Value tracking knows which registers and variables hold the same value, and
 keeps that around loops. At the top of a loop it first believes what holds on

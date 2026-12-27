@@ -423,3 +423,19 @@ describe("indexed loops walked with a pointer", () => {
         expect(shown("u8 i; for (i = 0; i < 9; i++) { a[i] = 1; if (i == 2) i = 6; }")).toBe("1 1 1 0 0 0 0 1 1 0 0 0");
     });
 });
+
+describe("variables that share a register", () => {
+    const registers = (src: string, name = "f") => build(src).functions.find((f) => f.name === name)!.registers;
+    test("counters of two loops, declared together", () => {
+        const text = registers("void put(char c) { *(char *)0x7000 = c; }\nvoid f(void) { unsigned i, j; for (i = 0; i < 900; i++) put(i >> 2); for (j = 0; j < 800; j++) put(j >> 3); }\nint main(void) { f(); return 0; }");
+        expect(text).toContain("i=BC");
+        expect(text).toContain("j=BC");
+    });
+    const f = (body: string, call = "f(3)") => output(`char g; void see(int v) { g++; printf("%d ", v); }\nvoid f(int n) { int a, b, c, k; ${body} }\nint main(void) { ${call}; return 0; }`).trim();
+    test("a value needed after a loop is not lost in it", () => expect(f("a = n * 7; for (b = 0; b < 3; b++) see(b); see(a); for (c = 5; c < 7; c++) see(c); see(b);")).toBe("0 1 2 21 5 6 3"));
+    test("a value needed on the next pass", () => expect(f("a = 1; for (k = 0; k < 3; k++) { see(a); for (b = 0; b < 2; b++) see(b + 50); a = k + n; for (c = 0; c < 2; c++) see(c + 70); }")).toBe("1 50 51 70 71 3 50 51 70 71 4 50 51 70 71"));
+    test("a value set on one path only", () => expect(f("a = 9; for (k = 0; k < 4; k++) { if (k & 1) a = k; else { b = k + 20; see(b); see(b + 1); } see(a); }")).toBe("20 21 9 1 22 23 1 3"));
+    test("a value carried by goto", () => expect(f("k = 0; a = 5; again: b = a + k; see(b); see(b); a = b; if (++k < n) goto again; see(a);")).toBe("5 5 6 6 8 8 8"));
+    test("values set and used in a condition", () => expect(f("a = 4; if (n > 5 && (a = n)) see(1); b = a + 1; see(b); see(b); see(a); c = (n > 1 || (b = 8)) ? b : 0; see(c);")).toBe("5 5 4 5"));
+    test("parameters that are never read", () => expect(output('void see(int v) { printf("%d ", v); } void f(int a, int b, int c) { see(c); see(c); see(b); }\nint main(void) { f(1, 2, 3); return 0; }').trim()).toBe("3 3 2"));
+});

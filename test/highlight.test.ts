@@ -16,7 +16,7 @@ describe("syntax colouring", () => {
             const asm = build(source).asm;
             expect(text(highlightAsm(asm))).toBe(asm);
         }
-    });
+    }, 30_000); // compiles every example
     test("keeps unfinished comments, strings and odd characters", () => {
         for (const s of ["/* open", '"open', "'x", "a < b && c > d", "#include <stdio", "x = 1; // end\n", "<>&\t\r\n"]) {
             expect(text(highlightC(s))).toBe(s);

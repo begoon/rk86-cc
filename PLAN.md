@@ -110,6 +110,12 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 ## 19. Release 0.5.0 (done)
 - What landed since 0.4.2: indexed loops walked with a pointer, with steps of any size; each register allocation is compiled only once. No change to the language.
 
+## 20. Variables share registers when they can
+- Two variables shared a register only if they were declared in separate blocks. Now it is enough that they are never needed at the same time (`src/live.ts`, `DESIGN.md`).
+- The `sieve` kernel is 16% faster and 17 bytes smaller; Tally 0.25% faster and 42 bytes smaller; Lantern 23 bytes smaller at the same speed; 48 random programs 0.3% faster, every one of them a little.
+- Trying more variables in more orders gives a little more (Lantern 0.3%, `life` 2%), but compiling takes 70% longer. Not done.
+- Random programs rarely show a mistake in this analysis, because some other reason keeps the same two variables apart. `test/live.test.ts` asks it directly: one small function for every way a value can be carried. Eleven mistakes made on purpose were all noticed.
+
 ## Not planned
 - `long long`, `float`, and other machines: large, and of little use on the RK86.
 
