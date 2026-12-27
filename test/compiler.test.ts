@@ -247,6 +247,19 @@ void b(void) { g += 2; }
 void f(unsigned char x) { switch (x) { case 1: b(); break; case 7: a(); break; default: g = 9; } }
 int main(void) { f(1); printf("%d", g); f(7); printf("%d", g); f(5); printf("%d", g); return 0; }`)).toBe("239"));
 
+describe("a base plus an index computed again", () => {
+    const source = `unsigned char *t;
+unsigned char r;
+unsigned char near(unsigned i, unsigned char x) { return t[i] <= r || (x > 0 && t[i - 1] <= r); }
+unsigned char data[] = { 9, 3, 9, 1, 9 };`;
+    test("is taken from HL, where the first one left it", () => {
+        const text = build(`${source}\nint main(void) { t = data; return near(1, 0); }`).asm;
+        const f = text.split(/\n(?=_\w+:)/).find((x) => x.startsWith("_near:")) ?? "";
+        expect(f.match(/lhld\s+_t\b/g)?.length).toBe(1);
+    });
+    test("and is still right", () => expect(output(`${source}\nint main(void) { t = data; r = 2; for (unsigned char i = 1; i < 5; i++) printf("%d", near(i, i - 1)); return 0; }`)).toBe("0011"));
+});
+
 describe("values where paths join", () => {
     const source = `unsigned char t[4];
 void f(unsigned char c) {

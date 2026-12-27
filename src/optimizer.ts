@@ -297,6 +297,17 @@ function trackValues(code: Ins[], ctx: OptContext): Ins[] {
     let s: State | null = newState();
     const out: Ins[] = [];
     const privateSlot = (k: string) => ctx.slots.has(k.slice(0, k.indexOf("|")));
+    // The value of HL after "dad" from the values of the two pairs; the same
+    // operands give the same sum. With make false, undefined when unseen.
+    const sums = new Map<string, [string, string]>();
+    function sum(h: string, l: string, h2: string, l2: string, make?: true): [string, string];
+    function sum(h: string, l: string, h2: string, l2: string, make: boolean): [string, string] | [undefined, undefined];
+    function sum(h: string, l: string, h2: string, l2: string, make = true) {
+        const key = [`${h}.${l}`, `${h2}.${l2}`].sort().join("+");
+        let v = sums.get(key);
+        if (!v && make) sums.set(key, (v = [unknown(), unknown()]));
+        return v ?? [undefined, undefined];
+    }
 
     for (let k = 0; k < code.length; k++) {
         const i = code[k];
@@ -443,6 +454,24 @@ function trackValues(code: Ins[], ctx: OptContext): Ins[] {
             case "lhld": {
                 const lo = load(i.mem);
                 const hi = load(i.mem, 1);
+                // lhld x; dad b/d once more, with the sum still in a pair
+                const n = code[k + 1];
+                if (n?.op === "dad" && (n.a === "b" || n.a === "d") && n.asm === undefined && (lv.after[k + 1].regs & CY) === 0) {
+                    const [sh, sl] = sum(hi, lo, r[pairRegs[n.a][0]], r[pairRegs[n.a][1]], false);
+                    if (sh !== undefined) {
+                        const at = (["h", "d", "b"] as const).find((p) => r[pairRegs[p][0]] === sh && r[pairRegs[p][1]] === sl);
+                        if (at === "h" || (at === "d" && dead(DE) && (lv.after[k + 1].regs & DE) === 0) || at === "b") {
+                            if (at === "d") {
+                                [r.d, r.e] = [r.h, r.l];
+                                out.push(ins("xchg"));
+                            } else if (at === "b") out.push(mov("h", "b"), mov("l", "c"));
+                            r.h = sh;
+                            r.l = sl!;
+                            k++;
+                            continue;
+                        }
+                    }
+                }
                 if (r.l === lo && r.h === hi) continue;
                 if (r.d === hi && r.e === lo) {
                     if (dead(DE) || (r.h === r.d && r.l === r.e)) {
@@ -554,11 +583,11 @@ function trackValues(code: Ins[], ctx: OptContext): Ins[] {
                 }
                 break;
             }
-            case "dad":
-                r.h = unknown();
-                r.l = unknown();
+            case "dad": {
+                [r.h, r.l] = i.a === "sp" ? [unknown(), unknown()] : sum(r.h, r.l, r[pairRegs[i.a!][0]], r[pairRegs[i.a!][1]]);
                 st.cy0 = false;
                 break;
+            }
             case "rlc":
             case "rrc":
             case "ral":
