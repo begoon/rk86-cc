@@ -5,7 +5,7 @@ Morozov, a C compiler for the 8080 written in C++. Measured on 26 December
 2026 against its commit `c1c443f` (19 July 2026), built from source, and
 rk86-cc 0.1.0; the rows of the language table for structs by value, compound
 literals, `_Static_assert` and `malloc` come from rk86-cc 0.3.0, and the
-kernel table from 0.4.1. The C8080 side was measured again
+kernel table from the version after 0.4.2. The C8080 side was measured again
 with 0.3.0, on Linux, with the same results.
 ([c8080-js](https://github.com/begoon/c8080-js), the TypeScript port of
 C8080, was not measured: it has a code generator of its own, computes `long`
@@ -82,24 +82,25 @@ matched the host's C compiler.
 
 | kernel | rk86-cc, T-states | bytes | C8080, T-states | bytes | C8080 time / ours |
 |---|--:|--:|--:|--:|--:|
+| screen_fill | 79115 | 250 | 974305 | 319 | 12.32x |
 | long_digits | 51947 | 647 | 307199 | 468 | 5.91x |
-| long_sum | 231488 | 522 | 987727 | 614 | 4.27x |
+| long_sum | 230400 | 524 | 987727 | 614 | 4.29x |
+| life | 445877 | 609 | 1523262 | 914 | 3.42x |
+| bubble_sort | 145940 | 261 | 480458 | 380 | 3.29x |
 | long_hash | 142275 | 390 | 413129 | 498 | 2.90x |
 | divide_digits | 79006 | 248 | 223369 | 343 | 2.83x |
 | strings | 96237 | 293 | 252595 | 436 | 2.62x |
 | divide_plain | 57473 | 253 | 112343 | 343 | 1.95x |
-| crc16 | 72270 | 229 | 141198 | 337 | 1.95x |
+| crc16 | 72270 | 227 | 141198 | 337 | 1.95x |
 | fib_recursive (C8080 with `-S`) | 176634 | 130 | 334529 | 289 | 1.89x |
-| bubble_sort | 330071 | 279 | 480458 | 380 | 1.46x |
-| matrix_int | 129211 | 438 | 186294 | 573 | 1.44x |
-| sieve | 880983 | 230 | 1115558 | 307 | 1.27x |
-| life | 1225183 | 639 | 1523262 | 914 | 1.24x |
-| screen_fill | 789839 | 245 | 974305 | 319 | 1.23x |
+| matrix_int | 105629 | 490 | 186294 | 573 | 1.76x |
+| sieve | 861019 | 237 | 1115558 | 307 | 1.30x |
 | switch_vm | 55344 | 273 | 65953 | 386 | 1.19x |
-| structs | 123119 | 347 | 135887 | 448 | 1.10x |
+| structs | 122384 | 341 | 135887 | 448 | 1.11x |
 
 The `long_` kernels use 32-bit numbers: sums and squares of ints, decimal
-digits, and an FNV hash. `long_digits` is the one kernel where our program is
+digits, and an FNV hash. `screen_fill`, `life` and `bubble_sort` index arrays in
+loops, which rk86-cc turns into pointer loops. `long_digits` is the one kernel where our program is
 larger: the 32-bit division is written for speed and adds the 16-bit one.
 
 An empty program is 106 bytes with rk86-cc and 175 with C8080, which also

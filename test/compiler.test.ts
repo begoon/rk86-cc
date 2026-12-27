@@ -279,7 +279,7 @@ describe("copies that are only read", () => {
 }
 const unsigned powers[] = { 100, 10, 1 };`;
     test("a word in BC is subtracted from BC, not copied to DE first", () => {
-        const text = build("unsigned a[9], g; void tick(unsigned i) { a[i] = g++; }\nunsigned rest(unsigned n, unsigned m) { char k; for (k = 0; k < 3; k++) { g -= m; tick(k); a[k] -= m; } return n; }\nint main(void) { return rest(987, 10); }").asm;
+        const text = build("unsigned a[9], g; void tick(unsigned i) { a[i] = g++; }\nunsigned rest(unsigned n, unsigned m) { char k = 0; while (k < 3) { g -= m; tick(k); a[k] -= m; k++; } return n; }\nint main(void) { return rest(987, 10); }").asm;
         const f = text.split(/\n(?=_\w+:)/).find((x) => x.startsWith("_rest:")) ?? "";
         expect(f).toMatch(/sbb\s+b/);
         expect(f).not.toMatch(/mov\s+[de], [bc]/);
@@ -374,5 +374,40 @@ int main(void) { unsigned k; for (k = 0; k < 6; k++) putchar('0' + f(0xF000, k))
         const f = text.split(/\n(?=_\w+:)/).find((x) => x.startsWith("_f:")) ?? "";
         expect(f).not.toMatch(/sbb/);
         expect(f).toMatch(/adi\s+1/);
+    });
+});
+
+describe("indexed loops walked with a pointer", () => {
+    const decls = "#define u8 unsigned char\n#define u16 unsigned\nu8 a[20], b[20], *p = a, limit = 8, *q = &limit; u8 g[4][6]; u16 w[300]; u8 big[300];\nvoid show(void) { u8 *x = a; while (x < a + 12) printf(\"%u \", *x++); }";
+    const shown = (code: string, more = "") => output(`${decls}\n${more}\nint main(void) { ${code} show(); return 0; }`).trim();
+    const loopOf = (src: string) => build(`unsigned char a[90], c[9][9]; unsigned w[90]; void f(unsigned char n) { ${src} }\nint main(void) { f(9); return a[3] + w[2] + c[1][1]; }`).asm.split(/\n(?=_\w+:)/).find((x) => x.startsWith("_f:")) ?? "";
+
+    test("the base is not added on every pass", () => {
+        expect(loopOf("unsigned char i; for (i = 0; i < 90; i++) a[i] = 7;")).not.toMatch(/dad/);
+        expect(loopOf("unsigned char i; for (i = 0; i < n; i++) a[i] = 7;")).not.toMatch(/dad/);
+        expect(loopOf("unsigned i; for (i = 0; i < 90; i++) w[i] = 7;")).not.toMatch(/dad/);
+    });
+    test("the row of a table is found once", () => {
+        const text = loopOf("unsigned char x; for (x = 0; x < 9; x++) c[n][x] = 1;");
+        expect(text.slice(text.search(/\nl_\d+:/))).not.toMatch(/dad/);
+    });
+    test("counters of every kind", () => {
+        expect(shown("u8 i; for (i = 0; i < 12; i++) a[i] = i;")).toBe("0 1 2 3 4 5 6 7 8 9 10 11");
+        expect(shown("u8 i; for (i = 11; i > 0; i--) a[i] = i;")).toBe("0 1 2 3 4 5 6 7 8 9 10 11");
+        expect(shown("u8 i; for (i = 2; i != 5; i++) a[i + 1] = a[i * 2] + 1;")).toBe("0 0 0 1 1 1 0 0 0 0 0 0");
+        expect(shown("int i, n = limit - 10; for (i = 0; i < n; i++) a[i] = 1;")).toBe("0 0 0 0 0 0 0 0 0 0 0 0");
+        expect(shown("u16 i; for (i = 0; i < 300; i++) w[i] = i; for (i = 0; i < 12; i++) a[i] = w[299 - i] - 200;")).toBe("99 98 97 96 95 94 93 92 91 90 89 88");
+    });
+    test("a counter that is used afterwards keeps its value", () => {
+        expect(shown("u8 i; for (i = 0; i < limit; i++) a[i] = 1; a[11] = i;")).toBe("1 1 1 1 1 1 1 1 0 0 0 8");
+        expect(shown("u8 i, k; for (k = 0; k < 2; k++) { if (k) a[10] = i; for (i = 0; i < 3; i++) a[i]++; }")).toBe("2 2 2 0 0 0 0 0 0 0 3 0");
+    });
+    test("a byte that wraps around comes back to the start of the array", () =>
+        expect(shown("u8 i; for (i = 250; i != 5; i++) big[i] = 3; a[0] = big[2]; a[1] = big[257]; a[2] = big[255];")).toBe("3 0 3 0 0 0 0 0 0 0 0 0"));
+    test("what the loop changes is not taken for constant", () => {
+        expect(shown("u8 i; for (i = 0; i < limit; i++) { a[i] = 1; if (i == 2) *q = 5; }")).toBe("1 1 1 1 1 0 0 0 0 0 0 0");
+        expect(shown("u8 i; for (i = 0; i < limit; i++) { a[i] = 1; less(); }", "void less(void) { limit--; }")).toBe("1 1 1 1 0 0 0 0 0 0 0 0");
+        expect(shown("u8 i; for (i = 0; i < 6; i++) { p[i] = 1; if (i == 2) p = a + 5; }")).toBe("1 1 1 0 0 0 0 0 1 1 1 0");
+        expect(shown("u8 i; for (i = 0; i < 9; i++) { a[i] = 1; if (i == 2) i = 6; }")).toBe("1 1 1 0 0 0 0 1 1 0 0 0");
     });
 });

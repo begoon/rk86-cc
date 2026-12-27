@@ -136,7 +136,7 @@ export type Stmt =
     | { k: "if"; c: Expr; a: Stmt; b?: Stmt }
     | { k: "while"; c: Expr; body: Stmt }
     | { k: "do"; c: Expr; body: Stmt }
-    | { k: "for"; init?: Stmt; c?: Expr; step?: Expr; body: Stmt }
+    | { k: "for"; init?: Stmt; c?: Expr; step?: Expr; body: Stmt; scope?: [number, number]; id?: number } // scope as in Sym; id: see pointers.ts
     | { k: "block"; list: Stmt[] }
     | { k: "return"; e?: Expr }
     | { k: "break" | "continue" }

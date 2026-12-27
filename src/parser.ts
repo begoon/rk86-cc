@@ -879,6 +879,7 @@ export class Parser {
                     this.p++;
                     this.expect("(");
                     this.push();
+                    const from = ++this.clock;
                     let init: Stmt | undefined;
                     if (this.startsType()) {
                         const list: Stmt[] = [];
@@ -894,7 +895,7 @@ export class Parser {
                     this.expect(")");
                     const body = this.loopBody();
                     this.pop();
-                    return { k: "for", init, c, step, body };
+                    return { k: "for", init, c, step, body, scope: [from, this.clock] };
                 }
                 case "switch": {
                     this.p++;

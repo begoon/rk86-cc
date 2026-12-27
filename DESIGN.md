@@ -87,6 +87,7 @@ ROM may need different lists.
 | `struct.ts` | structs by value turned into addresses and block copies |
 | `long.ts` | 32-bit values turned into words and helper calls |
 | `lower.ts` | reachability, call graph, recursion, narrow and countdown loops |
+| `pointers.ts` | loops that index arrays, rewritten to walk them with a pointer |
 | `codegen.ts` | several sequences for every expression; the cheapest valid one wins |
 | `optimizer.ts` | value tracking, dead code, jumps, tail calls |
 | `ins.ts` | what every instruction reads, writes and costs |
@@ -102,6 +103,23 @@ entry, and checks it at every jump back; what turns out wrong is given up and
 the pass runs again, until everything it believed is true. So a pointer that is
 in HL or DE all the way round is neither stored nor loaded, though only B, C and
 BC are allocated to variables.
+
+### Indexed loops
+
+In `for (i = 0; i < n; i++) a[i] = 0` the address `a + i` grows by the same
+amount on every pass. `pointers.ts` gives it a pointer that moves together with
+`i`; addresses that differ by a constant, as `v[j]` and `v[j + 1]`, share one,
+and the row of `t[y][x]` is found once, before the loop. If nothing else needs
+`i`, it becomes a count that runs down to zero.
+
+A pointer needs a pair of registers, so this can also make a loop slower. Each
+loop is compiled both ways, inner loops first, and the cheaper way is kept. A
+loop is left alone when:
+
+- the body changes `i`, or a byte `i` could wrap around;
+- the array's address may change in the loop: by name, in a function it calls,
+  or through a pointer, if the address of that variable is taken anywhere;
+- the step is not `i++` or `i--`, or the loop is not a `for`.
 
 ## 32-bit integers
 
@@ -131,7 +149,9 @@ memory back, so the stack can use it again.
 
 - Use `char` wherever a value fits, and `unsigned` rather than `int`:
   signed comparison and `>>` cost more.
-- Walk arrays with a pointer. Indexing adds the base every time.
+- Index arrays in simple `for` loops with `i++`: the compiler walks them with a
+  pointer when that is faster. In other loops use a pointer yourself, because
+  indexing adds the base every time.
 - Give 256-byte tables `__align(256)`.
 - Put the busiest function's arguments in the order that suits its body: the
   first word is already in HL.

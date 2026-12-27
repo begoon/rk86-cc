@@ -99,6 +99,13 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 - 306 programs (the examples and 300 random ones) give the same code as before, in 27% less time. Lantern and Tally hardly change: they compile in under a second and repeat little.
 - What is left is the cost of one attempt: value tracking and liveness, which run about four rounds each.
 
+## 18. Indexed loops walked with a pointer
+- Measured first, by hand: the gain is large on tables and the screen, about 1% on Lantern and Tally, and three of Lantern's seven loops got slower. So the compiler tries both ways and keeps the cheaper one (`src/pointers.ts`, `DESIGN.md`).
+- `screen_fill` takes 10% of the time it took, `life` 36%, `bubble_sort` 44%, `matrix_int` 82% (52 bytes bigger). The Lantern demo is 0.6% faster and 14 bytes bigger, a Tally session 0.8% faster and 4 bytes bigger.
+- Compiling takes longer: Lantern and Tally about a quarter, fuzz programs more than twice, partly because they have more loops now.
+- The fuzzer writes three functions full of indexed loops in every program. A copy of the compiler that takes every allowed rewrite, whether it pays or not, agreed with the host on 300 programs; with any one of seven safety conditions removed, it did not.
+- Left: loops with a larger step, as in the sieve (`k += prime`), by hand 18 to 34% faster; `while` loops.
+
 ## Not planned
 - `long long`, `float`, and other machines: large, and of little use on the RK86.
 

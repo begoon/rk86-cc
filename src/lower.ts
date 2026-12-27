@@ -27,7 +27,7 @@ export class LinkError extends Error {}
 const BYTE: CType = { k: "int", size: 1, signed: false };
 const isCallTo = (e: Expr) => (e.k === "call" ? e.f : undefined);
 
-function mentions(e: Expr | Stmt | undefined, s: Sym): boolean {
+export function mentions(e: Expr | Stmt | undefined, s: Sym): boolean {
     if (!e) return false;
     let hit = false;
     const f = (x: Expr) => {

@@ -681,10 +681,12 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
     }
     both("  initializers(33, 1234);");
     both("  control();");
+    both("  loops();");
     both("}");
     initializers();
     control();
-    return { rk: "void initializers(char v, int w); void control(void);\n" + rk, host: "void initializers(unsigned char v, short w); void control(void);\n" + host };
+    loops();
+    return { rk: "void initializers(char v, int w); void control(void); void loops(void);\n" + rk, host: "void initializers(unsigned char v, short w); void control(void); void loops(void);\n" + host };
 
     // Jumps of every kind (switch with cases inside loops, goto into and out of
     // blocks, break, continue), pointers to rows, to pointers and to functions,
@@ -889,6 +891,118 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
         both(`  for (i = 0; i < 9; i++) { ${print(R)}(c0(i * 29, i)); ${print(R)}(c1(7 - i, i * 99)); }`);
         both(`  for (i = 0; i < 3; i++) for (j = 0; j < 4; j++) ${print(M)}(mat[i][j]);`);
         both("}");
+    }
+
+    // Arrays indexed by loop counters: every kind of counter and limit, rows,
+    // fields, several arrays at once; limits, pointers and counters that change
+    // on the way, counters used after the loop, bytes that wrap around.
+    function loops() {
+        // @type@ is a type under its name on either side
+        const line = (x: string) => both(x.replace(/@(.*?)@/g, "$1"), x.replace(/@(.*?)@/g, (_, t: T) => H[t]));
+        const [A, B, C2] = [pick(types), pick(types), pick(types)];
+        const small = types.filter((t) => !isLong(t));
+        const F = pick(small);
+        line(`@${A}@ la0[40]; @${B}@ la1[40]; @${C2}@ grid[12][14]; struct L { @char@ p; @${F}@ q; @${A}@ r; } ls[40]; @char@ wide_[300];`);
+        line(`@${B}@ *lp = la1; @char@ limit = 7, *to_limit = &limit; @${B}@ **to_lp = &lp; @unsigned@ mixed;`);
+        line(`void nudge(@char@ k) { if (k & 1) lp = la1 + (k & 7); else if (limit > 3) limit--; }`);
+        line(`@${A}@ peek(@char@ k) { return la0[k & 31]; }`);
+        // Indexes stay below 40: a counter is at most 10, the others at most 11 and 13.
+        const index = (vars: string[]): string => {
+            const v = pick(vars);
+            switch (rnd(9)) {
+                case 0: case 1: case 2: return v;
+                case 3: return `${v} + ${1 + rnd(4)}`;
+                case 4: return `${v} * 2 + ${rnd(3)}`;
+                case 5: return `${v} * 3`;
+                case 6: return `${20 + rnd(9)} - ${v}`;
+                case 7: return `${v} + base`;
+                default: return `${v} + ${pick(vars)}`;
+            }
+        };
+        const place = (vars: string[]): [string, T] => {
+            const i = index(vars);
+            switch (rnd(9)) {
+                case 0: case 1: return [`la0[${i}]`, A];
+                case 2: return [`la1[${i}]`, B];
+                case 3: return [`lp[${pick(vars)}]`, B];
+                case 4: return [`param[${i}]`, A];
+                case 5: return [`grid[${pick([...vars, "base"])}][${pick(vars)}${rnd(2) ? " + 1" : ""}]`, C2];
+                case 6: return [`ls[${i}].q`, F];
+                case 7: return [`ls[${i}].r`, A];
+                default: return [`own[${pick(vars)} + ${rnd(3)}]`, "int"];
+            }
+        };
+        const read = (vars: string[]) => (rnd(4) ? place(vars)[0] : pick([...vars, "base", "limit", `${rnd(90)}`]));
+        const count = 3;
+        for (let f = 0; f < count; f++) {
+            line(`void loop${f}(@${A}@ *param, @char@ base, @${pick(["char", "int", "unsigned"])}@ n) {`);
+            line(`  @int@ own[16]; @char@ t; @${pick(["char", "int", "unsigned"])}@ i, j = 0; @${pick(["char", "signed char", "int", "unsigned"])}@ k;`);
+            line("  for (t = 0; t < 16; t++) own[t] = t * 5;");
+            const body = (ind: string, vars: string[], changeable: string | undefined, d: number) => {
+                const n = 1 + rnd(3);
+                for (let s = 0; s < n; s++) {
+                    const [p, t] = place(vars);
+                    const c = `(@int@)(${read(vars)}) ${pick(["<", ">", "==", "!="])} ${rnd(60)}`;
+                    switch (rnd(12)) {
+                        case 0: case 1: case 2: line(`${ind}${p} = (@${t}@)(${read(vars)});`); break;
+                        case 3: line(`${ind}${p} = (@${t}@)(${read(vars)} + (@int@)(${read(vars)}));`); break;
+                        case 4: line(`${ind}${p} ${pick(["+=", "^=", "|="])} ${rnd(50)};`); break;
+                        case 5: line(`${ind}${p}${pick(["++", "--"])};`); break;
+                        case 6: line(`${ind}if (${c}) ${p} = (@${t}@)(${read(vars)}); else mixed += 3;`); break;
+                        case 7: line(`${ind}if (${c}) ${pick(["break", "continue"])};`); break;
+                        case 8: line(`${ind}${pick([`nudge(${vars[0]});`, `mixed ^= (@unsigned@)peek(${vars[0]});`, `if (limit > 2) limit--;`, `lp = la1 + base;`, "if (n > 1) n--;"])}`); break;
+                        case 9:
+                            if (changeable && rnd(2)) line(`${ind}if (${c}) ${changeable};`);
+                            else line(`${ind}{ @${t}@ x = ${p}; ${p} = ${p.replace(/\[(\w+)( \+ \d)?\]$/, "[$1]")}; mixed += (@unsigned@)x; }`);
+                            break;
+                        case 10:
+                            if (d) {
+                                nest(ind, vars, d - 1);
+                                break;
+                            }
+                        // falls through
+                        default: line(`${ind}mixed = (@unsigned@)(mixed * 3 + (@unsigned@)(${read(vars)}));`);
+                    }
+                }
+                line(`${ind}mixed = (@unsigned@)(mixed * 5 + (@unsigned@)${place(vars)[0]});`);
+            };
+            const nest = (ind: string, vars: string[], d: number) => {
+                const free = ["i", "j", "k"].filter((v) => !vars.includes(v));
+                if (!free.length) return;
+                const v = pick(free);
+                const top = 2 + rnd(8);
+                const lim = pick([`${top}`, `${top}`, "limit", "n", `11 - ${pick(["base", ...vars])}`]);
+                const own = rnd(3) === 0 ? `@${pick(["char", "int", "unsigned"])}@ ` : "";
+                const [head, change] = pick([
+                    [`${v} = 0; ${v} < ${lim}; ${v}++`, `${v}++`], [`${v} = 0; ${v} < ${lim}; ${v}++`, `${v}++`], [`${v} = ${rnd(3)}; ${v} < ${lim}; ++${v}`, `${v}++`],
+                    [`${v} = 0; ${v} != ${top}; ${v}++`, ""], [`${v} = ${rnd(2)}; ${v} <= ${top}; ${v}++`, `${v}++`], [`${v} = ${top}; ${v} > 0; ${v}--`, ""], [`${v} = ${top}; ${v} != 0; ${v}--`, ""],
+                    [`${v} = ${top}; ${v}; --${v}`, ""], [`${v} = 0; ${v} < ${lim} && mixed != 77; ${v}++`, `${v}++`], [`${v} = 1; ${v} < 10; ${v} += 2`, ""], [`${v} = 0, t = 9; ${v} < ${top}; ${v}++, t--`, ""],
+                ]);
+                line(`${ind}for (${head.includes(", t") ? "" : own}${head}) {`);
+                body(ind + "  ", [...vars, v].slice(-2), change || undefined, d);
+                line(`${ind}}`);
+                if ((!own || head.includes(", t")) && rnd(3) === 0) line(`${ind}mixed += (@unsigned@)${v};`);
+            };
+            for (let k = 0; k < 3; k++) nest("  ", [], 2);
+            if (rnd(2)) line(pick([
+                "  { @char@ b; for (b = 250; b != 5; b++) { wide_[b]++; mixed += wide_[(@char@)(b + 6)]; } }",
+                "  { @char@ b; for (b = 200; b < 255; b++) wide_[b + 40] = b; mixed += wide_[260] + b; }",
+                "  { @unsigned@ b; for (b = 0; b < 300; b++) wide_[b] = wide_[299 - b] + 1; mixed += wide_[7]; }",
+                "  { @char@ b = 0; do wide_[b]++; while (++b); mixed += wide_[255] + wide_[0]; }",
+                "  { @signed char@ b; for (b = -5; b < 5; b++) mixed = (@unsigned@)(mixed * 3 + wide_[b + 9]); }",
+                "  { @char@ b; for (b = 0; b < limit; b++) { la0[b]++; if (b == 2) *to_limit = 4; } }",
+                `  { @char@ b; for (b = 0; b < 9; b++) { lp[b]++; if (b == n) *to_lp = la1 + 5; } }`,
+            ]));
+            for (const v of ["mixed", "own[3]", "own[9]"]) line(`  P((@unsigned@)${v});`);
+            line("}");
+        }
+        line("void loops(void) { @int@ k;");
+        line("  for (k = 0; k < 40; k++) { la0[k] = k * 7; la1[k] = 90 - k; ls[k].p = k; ls[k].q = k * 3; ls[k].r = 5 - k; }");
+        for (let f = 0; f < count; f++) line(`  loop${f}(la0 + ${rnd(2) ? 0 : 2}, ${rnd(5)}, ${rnd(9)}); limit = ${4 + rnd(6)}; loop${f}(la0, ${rnd(5)}, ${rnd(9)});`);
+        line("  for (k = 0; k < 40; k++) { mixed = (@unsigned@)(mixed * 31 + (@unsigned@)la0[k]); mixed = (@unsigned@)(mixed * 31 + (@unsigned@)la1[k]); mixed = (@unsigned@)(mixed * 31 + (@unsigned@)ls[k].q + (@unsigned@)ls[k].r); }");
+        line("  P(mixed); for (k = 0; k < 168; k++) mixed = (@unsigned@)(mixed * 31 + (@unsigned@)grid[k / 14][k % 14]);");
+        line("  P(mixed); for (k = 0; k < 300; k++) mixed = (@unsigned@)(mixed * 31 + wide_[k]); P(mixed);");
+        line("}");
     }
 
     // Random struct types, with unnamed members and unions, and initializers

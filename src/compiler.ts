@@ -7,6 +7,7 @@ import { LinkError, lower, type FuncInfo, type Program } from "./lower.ts";
 import { finish, optimize, type OptContext } from "./optimizer.ts";
 import { Parser } from "./parser.ts";
 import { Preprocessor, type SourceReader } from "./preprocessor.ts";
+import { numberLoops, walkLoop } from "./pointers.ts";
 import { runtime } from "./runtime.ts";
 
 export { CError, LinkError };
@@ -44,7 +45,42 @@ function weigh(code: Ins[]): number {
     return n;
 }
 
+// Indexed loops are also tried with pointers (pointers.ts), one loop after the
+// other; what makes the function cheaper stays. A quick search for registers
+// is enough to compare them.
 function compileFunction(prog: Program, info: FuncInfo, done: Map<Sym, FuncCode>): FuncCode {
+    const { def } = info;
+    const plain = allocate(prog, info, done, 4);
+    if (info.sym.naked || def.usesBC) return plain.func;
+    const original = { body: def.body, locals: def.locals };
+    let kept = original;
+    let cost = plain.quick;
+    for (const id of numberLoops(info)) {
+        const before = kept === original ? { body: def.body, locals: def.locals } : kept;
+        const attempt = (only?: number): number => {
+            def.body = before.body;
+            def.locals = [...before.locals];
+            const groups = walkLoop(prog, info, id, only);
+            if (!groups) return 0;
+            const x = allocate(prog, info, done, 1);
+            if (x.cost < cost) (cost = x.cost), (kept = { body: def.body, locals: def.locals });
+            return groups;
+        };
+        const groups = attempt();
+        // Several addresses may be more than the registers can hold.
+        if (groups > 1) for (let n = 0; n < Math.min(groups, 3); n++) attempt(n);
+        Object.assign(def, kept === original ? before : kept);
+    }
+    if (kept === original) return plain.func;
+    const best = allocate(prog, info, done, 4);
+    if (best.cost < plain.cost) return best.func;
+    Object.assign(def, original);
+    return plain.func;
+}
+
+// Finds registers for the variables, trying them in several orders. quick is
+// the cost of what the first order gave.
+function allocate(prog: Program, info: FuncInfo, done: Map<Sym, FuncCode>, orders: number): { func: FuncCode; cost: number; quick: number } {
     type Attempt = { code: Ins[]; cost: number; gen: Gen; ctx: OptContext } | undefined;
     const compileWith = (alloc: Alloc): Attempt => {
         try {
@@ -68,6 +104,7 @@ function compileFunction(prog: Program, info: FuncInfo, done: Map<Sym, FuncCode>
     };
     let best = attempt(new Map())!;
     let alloc: Alloc = new Map();
+    let quick = best.cost;
     const { def } = info;
 
     if (!info.sym.naked && !def.usesBC) {
@@ -103,14 +140,17 @@ function compileFunction(prog: Program, info: FuncInfo, done: Map<Sym, FuncCode>
             }
         };
         const best0 = best;
-        for (let n = 0; n < Math.min(hot.length, 4); n++) grow([hot[n], ...hot.filter((_, k) => k !== n)]);
+        for (let n = 0; n < Math.min(hot.length, orders); n++) {
+            grow([hot[n], ...hot.filter((_, k) => k !== n)]);
+            if (n === 0) quick = best.cost;
+        }
     }
 
     let defs = 0;
     for (const i of best.code) defs |= effects(i).defs | (i.op === "jmp" ? (i.defs ?? 0) : 0);
     const ft = info.sym.t as FuncType;
     if (ft.clobbers !== undefined) defs = ft.clobbers | FLAGS;
-    return { info, code: best.code, defs: defs & ALL, slots: best.gen.slots, tables: best.gen.tables, alloc };
+    return { func: { info, code: best.code, defs: defs & ALL, slots: best.gen.slots, tables: best.gen.tables, alloc }, cost: best.cost, quick };
 }
 
 // ---------------------------------------------------------------- data
