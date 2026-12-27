@@ -46,9 +46,12 @@ nothing it does can change the original: it writes only its own variables and
 calls only functions that do the same. Then it reads the caller's struct in
 place. A larger struct result is written through a hidden pointer that the caller
 passes as the first argument, so `struct P f(int)` is called like
-`void f(struct P *, int)`. The caller passes its own variable when the callee
-cannot see it, and a temporary otherwise, as in `x = f(x)` or for a global;
-`return g(...)` passes the pointer on.
+`void f(struct P *, int)`. The callee writes it last, in one copy, so the caller
+passes the destination itself, even in `x = f(x)` or for a global that the
+callee reads; `return g(...)` passes the pointer on. The caller uses a temporary
+when it cannot count on that: for a `__naked` function, a call through a pointer,
+and when the destination and what the callee returns may overlap in part, as in
+a union.
 
 Variable arguments, those that match `...`, go on the CPU stack, and the caller
 takes them off again. `char` becomes `int`, and a `long` takes two words with the

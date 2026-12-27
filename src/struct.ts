@@ -88,7 +88,7 @@ function onlyOwn(def: FuncDef, also?: (e: Expr) => boolean): boolean {
                     if (!own(e.q) || !own(e.m)) ok = false;
                     break;
                 case "call":
-                    if (!e.f || !harmless(e.f)) ok = false;
+                    if (!e.f || !harmless(e.f) || (e.out && !ownAt(e.args[0]))) ok = false;
                     break;
             }
             if (ok && also && !also(e)) ok = false;
@@ -96,6 +96,43 @@ function onlyOwn(def: FuncDef, also?: (e: Expr) => boolean): boolean {
         (s) => void (s.k === "asm" && (ok = false)),
     );
     return ok;
+}
+
+// What a function returning a large struct returns, taken from its body before
+// it is rewritten: nothing but its own variables and results of calls?
+interface Returns {
+    own: boolean;
+    calls: (Sym | undefined)[];
+}
+const returnsCache = new WeakMap<FuncDef, Returns>();
+function returnsOf(def: FuncDef): Returns {
+    const known = returnsCache.get(def);
+    if (known) return known;
+    const found: Returns = { own: true, calls: [] };
+    const visit = (e: Expr): void => {
+        switch (e.k) {
+            case "sym": if (!e.s.local || e.s.param) found.own = false; return;
+            case "call": found.calls.push(e.f); return;
+            case "comma": return visit(e.r);
+            case "sel": visit(e.a); return visit(e.b);
+            default: found.own = false;
+        }
+    };
+    walkStmt(def.body, () => {}, (s) => void (s.k === "return" && s.e && visit(s.e)));
+    returnsCache.set(def, found);
+    return found;
+}
+// A compiled function writes its result last, in one copy, so the result may
+// go straight to a variable that the function reads or changes. Not so for a
+// __naked one, or one called through a pointer. The copy goes wrong only when
+// the two places overlap in part, as members of a union may: a "whole"
+// variable cannot, and neither can anything when f returns its own variables.
+function writesLast(f: Sym | undefined, whole: boolean, seen = new Set<Sym>()): boolean {
+    if (!f?.def || f.naked) return false;
+    if (seen.has(f)) return true;
+    seen.add(f);
+    const { own, calls } = returnsOf(f.def);
+    return (own || whole) && calls.every((x) => writesLast(x, whole, seen));
 }
 
 class Structs {
@@ -143,8 +180,10 @@ class Structs {
     private direct(dst: Lvalue, call: Kind<"call">): boolean {
         if (dst.k === "deref") {
             const p = dst.p.k === "cast" ? dst.p.e : dst.p;
-            return p.k === "sym" && p.s === this.ret;
+            if (p.k === "sym" && p.s === this.ret) return true; // writesLast looks through these
+            return !dst.t.vol && writesLast(call.f, false);
         }
+        if (!dst.t.vol && !dst.s.t.vol && writesLast(call.f, dst.off === 0 && sizeOf(dst.t) === sizeOf(dst.s.t))) return true;
         return !!dst.s.local && !this.taken.has(dst.s) && !dst.t.vol && !dst.s.t.vol && !mentions(call, dst.s);
     }
 
@@ -241,9 +280,10 @@ class Structs {
             pre.push(...x.pre);
             return x.p;
         });
-        if (isStruct(e.ft.ret) && !small(e.ft.ret)) args.unshift(dst ?? this.address(this.temp(e.t)));
+        const out = isStruct(e.ft.ret) && !small(e.ft.ret);
+        if (out) args.unshift(dst ?? this.address(this.temp(e.t)));
         const ft = byAddress(e.ft);
-        return after(pre, { ...e, ft, p: e.p && this.value(e.p), args, t: ft.ret });
+        return after(pre, { ...e, ft, p: e.p && this.value(e.p), args, t: ft.ret, ...(out && { out }) });
     }
 
     // ------------------------------------------------------------ uses
@@ -307,6 +347,7 @@ class Structs {
 export function lowerStructs(def: FuncDef, unit: Unit, newTemp: (t: CType) => Sym) {
     const ft = def.sym.t as FuncType;
     const plain = byAddress(ft);
+    if (isStruct(ft.ret)) returnsOf(def); // its callers will ask
     let found = plain !== ft;
     walkStmt(def.body, (e) => void (found ||= hasStruct(e)));
     if (!found) return;

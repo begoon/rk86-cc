@@ -103,6 +103,48 @@ describe("initializers", () => {
             "3 4 7|1 2 8|9 10 11|3 4 7 AB 5 6|1 2 3 CD 4 5"));
 });
 
+describe("where a struct result goes", () => {
+    const P = "struct P { int x, y, z; } g, t[3]; struct P make(int k) { struct P r; r.x = k; r.y = g.x; r.z = 0; return r; }";
+    const main = (body: string, decls = "") => code(build(`${P}\n${decls}\nint main(void) { ${body} return 0; }`).asm, "main");
+    test("straight to a global, an element or through a pointer", () => {
+        expect(main("g = make(1);")).toMatch(/lxi\s+h, _g\s+call _make\s+lxi/);
+        expect(main("t[2] = make(1);")).toMatch(/lxi\s+h, _t\+12\s+call _make\s+lxi/);
+        expect(main("struct P *p = (struct P *)rk_getc(); *p = make(1);", "#include <rk86.h>")).not.toMatch(/__t\b/);
+    });
+    test("through a temporary when the function may write it early, or the places may overlap", () => {
+        expect(main("g = f(1);", "struct P f(int k) __naked { asm { ret } }")).toMatch(/_main__t/);
+        expect(main("struct P (*volatile f)(int) = make; g = f(1);")).toMatch(/_main__t/);
+        const u = "union { struct { char pad; struct P p; } a; struct P b; } u; struct P same(struct P a) { return a; }";
+        expect(main("u.a.p = same(u.b);", u)).toMatch(/_main__t/);
+        expect(main("g = same(t[1]);", u)).not.toMatch(/_main__t/);
+    });
+    test("the function still sees the old value", () =>
+        // the output is that of the host compiler
+        expect(output(`struct P { int x, y, z; };
+struct P g = { 1, 2, 3 }, h, t[3], *gp = &t[1];
+union U { struct { char pad; struct P p; } a; struct P b; } u;
+struct P swap(struct P a) { struct P r; r.x = a.z; r.y = a.y; r.z = a.x; return r; }
+struct P same(struct P a) { return a; }
+struct P bump(void) { struct P r; g.x += 10; r = g; g.x += 10; r.y = g.x; return r; }
+struct P at(int i) { return t[i]; }
+struct P pass(struct P a) { return a.x > 2 ? swap(a) : same(a); }
+struct P lit(int k) { return (struct P){ g.z, g.x, k }; }
+struct P down(struct P a, int n) { struct P r; if (!n) return a; r = down(a, n - 1); r.x += n; a = down(r, 0); a.y += g.y; return a; }
+int keeps(struct P a) { struct P l; l = swap(a); return a.x + l.x; }
+int spoils(struct P a) { g = swap(a); return a.x * 100 + g.x; }
+void show(struct P p) { printf("%d %d %d,", p.x, p.y, p.z); }
+int main(void) {
+    int i = 0; struct P l = { 7, 8, 9 }, *lp = &l;
+    g = swap(g); show(g); g = bump(); show(g); g = lit(4); show(g); g = pass(g); show(g); g = same(g); show(g);
+    t[2] = swap(g); *gp = at(2); show(t[1]); t[i++] = at(1); show(t[0]); t[0] = pass(t[0]); show(t[0]);
+    *lp = swap(l); show(l); l = swap(*lp); show(l); g = h = swap(l); show(g); show(h);
+    u.b.x = 1; u.b.y = 2; u.b.z = 3; u.a.p = same(u.b); show(u.a.p); u.b = same(u.a.p); show(u.b);
+    g = down(g, 3); show(g); t[1] = down(t[1], 2); show(t[1]);
+    printf("%d ", keeps(g)); printf("%d ", spoils(g)); show(g); show(swap(g = swap(g)));
+    return 0;
+}`)).toBe("3 2 1,13 23 1,1 13 4,1 13 4,1 13 4,4 13 1,4 13 1,1 13 4,9 8 7,7 8 9,9 8 7,9 8 7,1 2 3,1 2 3,15 32 7,7 77 1,22 1507 7 32 15,7 32 15,"));
+});
+
 describe("block copies", () => {
     test("copies of 256 bytes and more", () =>
         expect(output("struct A { char b[256]; } a, b; struct B { char b[300]; } c, d; int main() { int i; for (i = 0; i < 256; i++) b.b[i] = i; for (i = 0; i < 300; i++) d.b[i] = i + 1; a = b; c = d; printf(\"%d %d %d %d %d\", a.b[0], a.b[255], c.b[0], c.b[255], c.b[299]); return 0; }")).toBe("0 255 1 0 44"));

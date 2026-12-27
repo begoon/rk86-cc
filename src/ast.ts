@@ -118,7 +118,7 @@ export type Expr = { t: CType } & (
     | { k: "assign"; l: Expr; r: Expr }
     | { k: "rmw"; op: BinOp; l: Expr; r: Expr; ct: CType } // l op= r, computed in type ct
     | { k: "inc"; l: Expr; d: number; post: boolean }
-    | { k: "call"; f?: Sym; p?: Expr; ft: FuncType; args: Expr[] }
+    | { k: "call"; f?: Sym; p?: Expr; ft: FuncType; args: Expr[]; out?: boolean } // out: args[0] is where a struct result goes
     | { k: "copy"; l: Expr; r: Expr; n: number } // memcpy between addresses
     | { k: "divmod"; l: Expr; r: Expr; q: Expr; m: Expr; signed?: boolean } // q = l / r and m = l % r; made by lower.ts
     // The rest is made by long.ts: 32-bit values as places in memory (given by

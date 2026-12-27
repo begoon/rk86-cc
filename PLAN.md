@@ -45,9 +45,10 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 ## 7. Release 0.3.0 (done)
 - What landed since 0.2.0: structs of one or two bytes in registers, the faster code of step 6, the `switch` crash fix, the browser playground with syntax colouring.
 
-## 8. A struct result in place
-- The leftover from step 1: a local that is only returned lives in the caller's result, through the hidden pointer, instead of being copied there.
-- Measure first: on the 8080 a fixed address is cheaper than a pointer, so this may only pay for large structs or few field accesses.
+## 8. A struct result in place (done, differently)
+- Measured first, on six small functions. `p = f(...)` with a global `p` copied the result twice: from the local in `f` to a temporary of the caller, and from there to `p`.
+- Dropping the second copy won everywhere: 3 to 36% faster, and 12 to 24 bytes smaller. The caller now passes the destination itself (`DESIGN.md` says when it cannot).
+- Dropping the first one, by building the local through the hidden pointer, was the original idea. It is mixed: a 64-byte buffer filled by `memset` takes less than half the time, but a loop over the fields is 53% slower and 42 bytes bigger, and `p = f(p)` would need the temporary back. Not done.
 
 ## 9. A second real program
 - Tally, a spreadsheet: `examples/tally.c` (done). `test/examples.test.ts` compares it with the host build, screen by screen. What it uncovered:
