@@ -75,6 +75,8 @@ formulas, copying that adjusts references, and saving to tape.
 - Structs and unions passed to and returned from functions by value.
 - Compound literals, `(struct P){ 1, 2 }`, `_Static_assert`, and a flexible
   array at the end of a struct, `char text[]`.
+- An `enum` takes one byte when all its constants fit in 0..255 or -128..127,
+  otherwise two; the constants themselves are `int`.
 - All C statements, all initializers, prototypes and K&R definitions, and a
   full preprocessor.
 - Functions with variable arguments (`stdarg.h`), `sprintf`, `snprintf`,

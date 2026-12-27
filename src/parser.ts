@@ -15,6 +15,7 @@ interface Tag {
 interface Scope {
     names: Map<string, Sym>;
     tags: Map<string, Tag>;
+    enums: Map<string, CType>;
     syms: Sym[];
 }
 interface Spec {
@@ -67,7 +68,7 @@ export interface Unit {
 
 export class Parser {
     private p = 0;
-    private scopes: Scope[] = [{ names: new Map(), tags: new Map(), syms: [] }];
+    private scopes: Scope[] = [{ names: new Map(), tags: new Map(), enums: new Map(), syms: [] }];
     private globals: Sym[] = [];
     private strings = new Map<string, Sym>();
     private labels = new Set<string>();
@@ -140,7 +141,7 @@ export class Parser {
         return name;
     }
     private push() {
-        this.scopes.push({ names: new Map(), tags: new Map(), syms: [] });
+        this.scopes.push({ names: new Map(), tags: new Map(), enums: new Map(), syms: [] });
     }
     private pop() {
         const end = ++this.clock;
@@ -275,19 +276,26 @@ export class Parser {
     }
 
     private enumType(): CType {
-        if (this.tok.k === "id") this.p++;
-        if (this.accept("{")) {
-            let v = 0;
-            while (!this.accept("}")) {
-                const at = this.tok;
-                const name = this.ident();
-                if (this.accept("=")) v = this.constant();
-                this.declare({ name, asm: "", kind: "enum", t: INT, v: wrap(v, INT) }, at);
-                v++;
-                if (!this.is("}")) this.expect(",");
-            }
+        const tag = this.tok.k === "id" ? this.ident() : "";
+        if (!this.is("{")) return this.scopes.findLast((s) => s.enums.has(tag))?.enums.get(tag) ?? INT;
+        // One byte when every constant fits in it.
+        let low = 0;
+        let high = 0;
+        this.p++;
+        let v = 0;
+        while (!this.accept("}")) {
+            const at = this.tok;
+            const name = this.ident();
+            if (this.accept("=")) v = this.constant();
+            this.declare({ name, asm: "", kind: "enum", t: INT, v: wrap(v, INT) }, at);
+            low = Math.min(low, wrap(v, INT));
+            high = Math.max(high, wrap(v, INT));
+            v++;
+            if (!this.is("}")) this.expect(",");
         }
-        return INT;
+        const t = low >= 0 && high <= 255 ? U8 : low >= -128 && high <= 127 ? I8 : INT;
+        if (tag) this.scopes.at(-1)!.enums.set(tag, t);
+        return t;
     }
 
     private declare(s: Sym, at: Tok): Sym {

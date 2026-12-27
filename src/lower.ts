@@ -1,7 +1,7 @@
 // Whole-program analysis and tree rewriting between the parser and code
 // generation: call graph, recursion, escaping locals, loop counters.
 import {
-    INT, LONG, UINT, ULONG, binary, isLong, isSigned, children, conv, hasEffects, mapExpr, mapStmt, num, range, sizeOf, walkExpr, walkStmt, type CType, type Expr, type FuncDef, type Stmt, type Sym,
+    INT, LONG, UINT, ULONG, binary, cmp, isLong, isScalar, isSigned, lnot, children, conv, hasEffects, mapExpr, mapStmt, num, range, sizeOf, walkExpr, walkStmt, type CType, type Expr, type FuncDef, type Stmt, type Sym,
 } from "./ast.ts";
 import { lowerLongs } from "./long.ts";
 import { lowerStructs } from "./struct.ts";
@@ -36,6 +36,57 @@ function mentions(e: Expr | Stmt | undefined, s: Sym): boolean {
     if ("t" in e) walkExpr(e, f);
     else walkStmt(e as Stmt, f);
     return hit;
+}
+
+// ---------------------------------------------------------------- constants
+
+// A local that is written once, with a constant, holds nothing else whenever
+// it may be read: "end = t + N" is t + N everywhere. Its address must not be
+// taken, and assembler must not name it.
+function constantLocals(def: FuncDef) {
+    for (;;) {
+        const values = new Map<Sym, Expr>();
+        const bad = new Set<Sym>(def.params);
+        if (def.va) bad.add(def.va);
+        const whole = (e: Extract<Expr, { k: "sym" }>) => e.off === 0 && sizeOf(e.t) === sizeOf(e.s.t);
+        let text = "";
+        walkStmt(
+            def.body,
+            (e) => {
+                if (e.k === "addr" || (e.k === "sym" && !whole(e))) bad.add(e.s);
+                if ((e.k !== "assign" && e.k !== "inc" && e.k !== "rmw") || e.l.k !== "sym") return;
+                const { s } = e.l;
+                const constant = e.k === "assign" && (e.r.k === "num" || (e.r.k === "addr" && !e.r.s.local && e.r.s.kind === "var"));
+                if (!constant || values.has(s)) bad.add(s);
+                else values.set(s, e.r);
+            },
+            (s) => {
+                if (s.k !== "asm") return;
+                text += s.text;
+                for (const a of s.args) walkExpr(a, (e) => void ((e.k === "sym" || e.k === "addr") && bad.add(e.s)));
+            },
+        );
+        for (const s of values.keys())
+            if (bad.has(s) || !s.local || s.param || s.at !== undefined || s.t.vol || !isScalar(s.t) || sizeOf(s.t) > 2 || text.includes(s.asm)) values.delete(s);
+        if (!values.size) return;
+        const constant = (e: Expr) => e.k === "num" || e.k === "addr";
+        def.body = mapStmt(def.body, (e) => {
+            switch (e.k) {
+                case "sym": return values.has(e.s) ? conv(values.get(e.s)!, e.t) : e;
+                // the assignment itself: its left side is the constant by now
+                case "assign": return constant(e.l) ? e.r : e;
+                case "deref": return e.p.k === "addr" && !e.p.s.local ? { k: "sym", s: e.p.s, off: e.p.off, t: e.t } : e;
+                case "bin": return constant(e.l) || constant(e.r) ? binary(e.op, e.l, e.r, e.t) : e;
+                case "cmp": return constant(e.l) || constant(e.r) ? cmp(e.op, e.l, e.r) : e;
+                case "cast": return constant(e.e) ? conv(e.e, e.t) : e;
+                case "neg": return e.e.k === "num" ? num(-e.e.v, e.t) : e;
+                case "not": return e.e.k === "num" ? num(~e.e.v, e.t) : e;
+                case "lnot": return e.e.k === "num" ? lnot(e.e) : e;
+                default: return e;
+            }
+        });
+        def.locals = def.locals.filter((s) => !values.has(s));
+    }
 }
 
 // ---------------------------------------------------------------- loops
@@ -297,6 +348,7 @@ export function lower(unit: Unit, entry = "main"): Program {
         const def = s.def;
         const info: FuncInfo = { sym: s, def, calls: new Set(), indirect: false, scc: 0, recursive: false };
         infos.set(s, info);
+        constantLocals(def);
         def.body = simplifyStmt(foldFeature(def.body, unit));
         lowerStructs(def, unit, (t) => newTemp(info, unit, t));
         joinDivisions(info, unit, true);

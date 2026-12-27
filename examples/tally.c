@@ -446,16 +446,15 @@ void calculate(struct Cell *c) {
 // A chain of cells deeper than MAX_NESTING takes several passes. When a pass
 // gets nowhere, what is left goes around in a circle.
 void recalculate(void) {
-    struct Cell **p, **end = &sheet[0][0] + ROWS * COLS, **last = &sheet[0][0], *c;
+    struct Cell **p, **all = &sheet[0][0] + ROWS * COLS, **end = &sheet[0][0], *c;
     u16 stale = 0, before;
-    for (p = &sheet[0][0]; p < end; p++)
+    for (p = &sheet[0][0]; p < all; p++)
         if ((c = *p) != NULL && c->kind == FORMULA) {
             c->state = STALE;
             c->error = NONE;
             stale++;
-            last = p;
+            end = p + 1; // after the last formula
         }
-    end = last + 1;
     while (stale) {
         before = stale;
         stale = 0;

@@ -54,9 +54,9 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
   - a flexible array at the end of a struct, `char text[]`, was refused (fixed);
   - there was no `ctype.h` (added);
   - no wrong code: 600 random sessions of 25 commands, matched the host.
-- Weak code it shows, to improve:
-  - an `enum` takes two bytes, so every test of one is a 16-bit comparison;
-  - a pointer that never changes, as in `for (p = t; p < end; p++)` with `end = t + N`, stays in memory instead of becoming a constant.
+- Weak code it showed (both done; Tally 12490 → 12323 bytes, Lantern 7567 → 7537):
+  - an `enum` took two bytes, so every test of one was a 16-bit comparison; it takes one when its constants fit;
+  - a local that never changes, as in `for (p = t; p < end; p++)` with `end = t + N`, stayed in memory; it is a constant now.
 - Left: the rk86.ru catalog.
 
 ## Not planned

@@ -641,7 +641,13 @@ export class Gen {
                 if (k === 0xffff) list.push([...v, mov("a", "h"), ins("ana", "l"), ins("inr", "a")]);
                 if (0x10000 - k <= 3) list.push([...v, ...Array.from({ length: 0x10000 - k }, () => ins("inx", "h")), mov("a", "h"), ins("ora", "l")]);
                 list.push([...v, lxi("d", -k), ins("dad", "d"), mov("a", "h"), ins("ora", "l")]);
-            } else list.push([...this.two(l, r, true), mov("a", "l"), ins("xra", "e"), mov("l", "a"), mov("a", "h"), ins("xra", "d"), ins("ora", "l")]);
+            } else {
+                const x = peel16(r).k === "addr" ? r : l;
+                const other = x === r ? l : r;
+                const [lo, hi] = this.halves(x, "xri");
+                if (lo) list.push([...this.g16(other), mov("a", "l"), lo, mov("l", "a"), mov("a", "h"), hi, ins("ora", "l")]);
+                list.push([...this.two(l, r, true), mov("a", "l"), ins("xra", "e"), mov("l", "a"), mov("a", "h"), ins("xra", "d"), ins("ora", "l")]);
+            }
             return [...this.best(list), end];
         }
         if (r.k === "num" && (op === ">" || op === "<=")) {
@@ -661,6 +667,14 @@ export class Gen {
         const nine = this.byteCompare(op, l, r, to);
         const wide = this.wideCompare(op, l, r, to, signed);
         return nine ? this.best([nine, wide]) : wide;
+    }
+
+    // The two bytes of a constant address as operands, if e is one.
+    private halves(e: Expr, op: string, op2 = op): [Ins, Ins] | [undefined, undefined] {
+        const x = peel16(e);
+        if (x.k !== "addr" || x.s.local) return [undefined, undefined];
+        const imm = this.addrImm(x);
+        return [{ op, imm: { ...imm, part: "lo" } }, { op: op2, imm: { ...imm, part: "hi" } }];
     }
 
     // A byte plus a constant on each side, as in x < w - 1: the bytes are
@@ -721,7 +735,10 @@ export class Gen {
         const v = this.two(l, r);
         const end = jump(op === "<" ? "c" : "nc", to);
         const unsigned = (l: Expr, r: Expr, v = this.two(l, r)): Frag => [...v, mov("a", "l"), ins("sub", "e"), mov("a", "h"), ins("sbb", "d"), end];
-        if (!signed) return unsigned(l, r, v);
+        if (!signed) {
+            const [lo, hi] = this.halves(r, "sui", "sbi");
+            return this.best([unsigned(l, r, v), lo && [...this.g16(l), mov("a", "l"), lo, mov("a", "h"), hi, end]]);
+        }
         // Operands no lower than -k, and k small: l + k < r + k without the
         // sign, as in x < w - 1, which becomes x + 1 < w.
         const k = -Math.min(range(l)[0], range(r)[0]);

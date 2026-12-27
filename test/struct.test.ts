@@ -107,7 +107,7 @@ describe("block copies", () => {
     test("copies of 256 bytes and more", () =>
         expect(output("struct A { char b[256]; } a, b; struct B { char b[300]; } c, d; int main() { int i; for (i = 0; i < 256; i++) b.b[i] = i; for (i = 0; i < 300; i++) d.b[i] = i + 1; a = b; c = d; printf(\"%d %d %d %d %d\", a.b[0], a.b[255], c.b[0], c.b[255], c.b[299]); return 0; }")).toBe("0 255 1 0 44"));
     test("small ones are unrolled, large ones loop", () => {
-        const text = build("struct S { char b[3]; } a, b; struct L { char b[40]; } c, d; int main() { struct S *p = &a; *p = b; a = b; c = d; return 0; }").asm;
+        const text = build("struct S { char b[3]; } a, b; struct L { char b[40]; } c, d; struct S *p; int main() { *p = b; a = b; c = d; return 0; }").asm;
         expect(code(text, "main")).toMatch(/ldax\s+d/);
         expect(code(text, "main")).toMatch(/lhld\s+_b\b/);
         expect(code(text, "main")).toMatch(/__copy/);

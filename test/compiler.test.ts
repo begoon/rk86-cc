@@ -247,6 +247,30 @@ void b(void) { g += 2; }
 void f(unsigned char x) { switch (x) { case 1: b(); break; case 7: a(); break; default: g = 9; } }
 int main(void) { f(1); printf("%d", g); f(7); printf("%d", g); f(5); printf("%d", g); return 0; }`)).toBe("239"));
 
+describe("enums", () => {
+    test("take one byte when their constants fit", () =>
+        expect(output(`enum A { P, Q = 255 }; enum B { M = -128, N = 127 }; enum C { R = -1, S = 128 }; enum D { T = 256 }; typedef enum { X, Y } E; struct Z { enum A a; E e; enum D d; };
+int main(void) { enum A { BIG = 1000 } inner = BIG; printf("%d %d %d %d %d %d %d", sizeof(enum B), sizeof(enum C), sizeof(enum D), sizeof(E), sizeof(struct Z), sizeof inner, sizeof P); return 0; }`)).toBe("1 2 2 1 4 2 2"));
+    test("keep their values and signs", () =>
+        expect(output(`enum A { P, Q = 255 } a = Q, t[2] = { Q, P }; enum B { M = -128, N = 127 } b = M; enum C { R = -300 } c = R;
+enum B twice(enum B x) { return x + x; }
+int main(void) { printf("%d %d %d %d %d %d %d", a, t[0] + t[1], b, b < 0, c, twice(-3), a > 200); return 0; }`)).toBe("255 255 -128 1 -300 -6 1"));
+});
+
+describe("locals that hold one constant", () => {
+    const main = (body: string, before = "") => build(`${before}\nint main(void) { ${body} }`).asm.split(/\n(?=_\w+:)/).find((x) => x.startsWith("_main:")) ?? "";
+    test("become the constant", () => {
+        const walk = "int *p, *end = t + 10; int n = 0; for (p = t; p < end; p++) n += *p; return n;";
+        expect(main(walk, "int t[10];")).not.toMatch(/main__end/);
+        expect(main("int k = 3, m = k * 2 + 1; return m;")).toMatch(/lxi\s+h, 7\s+ret/);
+    });
+    test("also through pointers and in bool", () =>
+        expect(output(`#include <stdbool.h>\nint g = 5; char s[] = "AB"; int main(void) { int *p = &g; char *q = s; bool yes = 7, no = 0; *p += 2; q[1] = 'C'; printf("%d %s %d %d %d", *p, q, yes, no, !no); return 0; }`)).toBe("7 AC 1 0 1"));
+    test("not when they change, or may", () =>
+        expect(output(`void set(int *p) { *p = 9; } int f(int a) { a = 4; return a; }
+int main(void) { int a = 1, b = 2, c = 3, d = 4; volatile int e = 5; set(&a); b++; if (c == 3) c = 7; asm { lxi h, 8 \n shld {d} } printf("%d %d %d %d %d %d", a, b, c, d, e, f(1)); return 0; }`)).toBe("9 3 7 8 5 4"));
+});
+
 describe("a base plus an index computed again", () => {
     const source = `unsigned char *t;
 unsigned char r;

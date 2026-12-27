@@ -394,12 +394,16 @@ function generate(seed: number, wide: boolean): { rk: string; host: string } {
                 const a = arrays.length ? pick(arrays) : undefined;
                 if (a) {
                     const p = `w${id}`;
-                    decl(`${ind}for (`, a.t, `*${p} = ${a.name}; ${p} != ${a.name} + ${Math.min(n, a.n)}; ) {`);
+                    // up to a pointer that never changes, half of the time
+                    const end = `${a.name} + ${Math.min(n, a.n)}`;
+                    const named = rnd(2);
+                    decl(`${ind}{ `, a.t, named ? `*e${p} = ${end};` : `*e${p};`);
+                    decl(`${ind}for (`, a.t, `*${p} = ${a.name}; ${p} ${pick(["!=", "<"])} ${named ? `e${p}` : end}; ) {`);
                     const e = expr(1);
                     if (rnd(2) && !pureBody) both(`${ind}  *${p}++ = ${e.rk};`, `${ind}  *${p}++ = (${H[a.t]})${e.host};`);
                     else if (pureBody) both(`${ind}  z += *${p}++;`, `${ind}  z = (u16)(z + *${p}++);`);
                     else both(`${ind}  g_sum += *${p}++;`, `${ind}  g_sum = (u16)(g_sum + *${p}++);`);
-                    return both(`${ind}}`);
+                    return both(`${ind}} }`);
                 }
             }
             const head =
@@ -496,7 +500,8 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
         const nl = rnd(4);
         for (let k = 0; k < nl; k++) {
             const t = pick(types);
-            const e = expr(1);
+            const constant = rnd(3) ? undefined : pick([0, 1, 7, 100, 127, 200, 255, 256, 1000, 32767, -1, -5, -300]);
+            const e = constant === undefined ? expr(1) : { rk: `(${constant})`, host: `(${constant})` };
             const name = `l${n}_${k}`;
             both(`  ${t} ${name} = ${e.rk};`, `  ${H[t]} ${name} = (${H[t]})${e.host};`);
             scope.push({ name, t });
