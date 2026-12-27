@@ -634,6 +634,44 @@ function trackValues(code: Ins[], ctx: OptContext): Ins[] {
 
 // ---------------------------------------------------------------- peepholes
 
+const copyRegs = ["b", "c", "d", "e", "h", "l"];
+const aluOps = new Set(["add", "adc", "sub", "sbb", "ana", "xra", "ora", "cmp"]);
+const pairOf: Record<string, string> = { b: "bc", d: "de", h: "hl" };
+const storeOps = new Set(["sta", "shld", "stax"]);
+
+// The instructions from code[from] on, with the copies in map (copy -> original)
+// renamed back to the originals, up to the point where every copy is dead.
+// Undefined when some use cannot be renamed, an original changes while its
+// copy is still needed, or the copies are still live at a jump or label.
+function forward(code: Ins[], lv: Liveness, from: number, map: Record<string, string>): { code: Ins[]; end: number } | undefined {
+    const live = new Set(Object.keys(map));
+    const out: Ins[] = [];
+    const maskOf = (s: Set<string>) => [...s].reduce((m, r) => m | regMask[r], 0);
+    const originals = () => [...live].reduce((m, r) => m | regMask[map[r]], 0);
+    for (let j = from; j < code.length && j < from + 12; j++) {
+        const x = code[j];
+        if (x.asm !== undefined || !(pureOps.has(x.op) || storeOps.has(x.op)) || x.op === "nop") return undefined;
+        const e = effects(x);
+        let y: Ins = x;
+        if (e.uses & maskOf(live)) {
+            if (aluOps.has(x.op) && x.a && live.has(x.a)) y = { ...x, a: map[x.a] };
+            else if (x.op === "mov" && x.b && live.has(x.b) && !live.has(x.a!)) y = { ...x, b: map[x.b] };
+            else if ((x.op === "dad" || x.op === "ldax" || x.op === "stax") && x.a && pairOf[x.a]) {
+                const [hi, lo] = pairRegs[x.a];
+                const to = live.has(hi) && live.has(lo) ? Object.entries(pairRegs).find(([, q]) => q[0] === map[hi] && q[1] === map[lo]) : undefined;
+                if (!to || (x.op !== "dad" && to[0] === "h") || (x.op === "dad" && x.a === "h")) return undefined;
+                y = { ...x, a: to[0] };
+            } else return undefined;
+            if (effects(y).uses & maskOf(live)) return undefined; // still reads a copy
+        }
+        if (e.defs & originals()) return undefined;
+        out.push(y);
+        for (const r of [...live]) if (e.defs & regMask[r] || (lv.after[j].regs & regMask[r]) === 0) live.delete(r);
+        if (!live.size) return { code: out, end: j };
+    }
+    return undefined;
+}
+
 function peephole(code: Ins[], ctx: OptContext): Ins[] {
     const lv = new Liveness(code, ctx);
     const out: Ins[] = [];
@@ -735,6 +773,19 @@ function peephole(code: Ins[], ctx: OptContext): Ins[] {
                 out.push({ ...n1, a: i.b, mem: i.mem, vol: i.vol });
                 k++;
                 continue;
+            }
+            // mov d,b; mov e,c; ...; sub e; sbb d  ->  sub c; sbb b, when every
+            // use of the copy before it dies can name the original instead
+            if (i.op === "mov" && copyRegs.includes(i.a!) && copyRegs.includes(i.b!) && i.a !== i.b) {
+                const pair = n1.op === "mov" && copyRegs.includes(n1.a!) && copyRegs.includes(n1.b!) && n1.a !== n1.b && n1.a !== i.b && n1.b !== i.a;
+                const map: Record<string, string> = pair ? { [i.a!]: i.b!, [n1.a!]: n1.b! } : { [i.a!]: i.b! };
+                const from = pair ? k + 2 : k + 1;
+                const rewritten = forward(code, lv, from, map);
+                if (rewritten) {
+                    out.push(...rewritten.code);
+                    k = rewritten.end;
+                    continue;
+                }
             }
             // push x; pop y
             if (i.op === "push" && n1.op === "pop" && i.a !== "psw" && n1.a !== "psw") {

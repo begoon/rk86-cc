@@ -217,6 +217,30 @@ describe("signed comparisons of small values", () => {
         expect(exec(program).out).toBe(xs.flatMap((x) => xs.map((w) => String(+(x < w - 1) + 2 * +(x - 2 >= w) + 4 * +(x - 3 < w - 1)))).join("")));
 });
 
+describe("copies that are only read", () => {
+    const source = `unsigned digits(unsigned n, const unsigned *p) {
+    unsigned d = 0;
+    for (unsigned char k = 0; k < 3; k++) {
+        unsigned power = *p++;
+        while (n >= power) { n -= power; d++; }
+    }
+    return d;
+}
+const unsigned powers[] = { 100, 10, 1 };`;
+    test("a word in BC is subtracted from BC, not copied to DE first", () => {
+        const text = build(`${source}\nint main(void) { return digits(987, powers); }`).asm;
+        const f = text.split(/\n(?=_\w+:)/).find((x) => x.startsWith("_digits:")) ?? "";
+        expect(f).toMatch(/sbb\s+b/);
+        expect(f).not.toMatch(/mov\s+[de], [bc]/);
+    });
+    test("*p++ of a word moves p on once, without stepping back", () => {
+        const text = build(`${source}\nint main(void) { return digits(987, powers); }`).asm;
+        const f = text.split(/\n(?=_\w+:)/).find((x) => x.startsWith("_digits:")) ?? "";
+        expect(f).not.toMatch(/dcx\s+h/);
+    });
+    test("and is still right", () => expect(output(`${source}\nint main(void) { printf("%u %u %u", digits(987, powers), digits(5, powers), digits(0, powers)); return 0; }`)).toBe("24 5 0"));
+});
+
 describe("values where paths join", () => {
     const source = `unsigned char t[4];
 void f(unsigned char c) {

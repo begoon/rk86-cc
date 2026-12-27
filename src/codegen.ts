@@ -377,7 +377,14 @@ export class Gen {
             case "sym": return this.home(e) ? [mov("h", "b"), mov("l", "c")] : [{ op: "lhld", mem: this.mem(e) }];
             case "deref": {
                 const vol = e.t.vol;
-                return [...this.g16(e.p), { ...mov("a", "m"), vol }, ins("inx", "h"), { ...mov("h", "m"), vol }, mov("l", "a")];
+                const list = [[...this.g16(e.p), { ...mov("a", "m"), vol }, ins("inx", "h"), { ...mov("h", "m"), vol }, mov("l", "a")]];
+                const p = peel16(e.p);
+                if (p.k === "inc" && p.post && p.d === 2 && this.home(p.l) === "bc") {
+                    list.push([{ op: "ldax", a: "b", vol }, ins("inx", "b"), mov("l", "a"), { op: "ldax", a: "b", vol }, ins("inx", "b"), mov("h", "a")]);
+                }
+                const read = this.popWord(e);
+                if (read) list.push([...read, ins("xchg")]);
+                return this.best(list);
             }
             case "reg": {
                 if (e.r === "hl") return [{ op: "nop", uses: HL }];
@@ -428,8 +435,20 @@ export class Gen {
         if (e.k === "deref" && !size1(e)) {
             const vol = e.t.vol;
             list.push([...this.g16(e.p), { ...mov("e", "m"), vol }, ins("inx", "h"), { ...mov("d", "m"), vol }]);
+            const read = this.popWord(e);
+            if (read) list.push(read);
         }
         return list;
+    }
+
+    // *p++ for a word, with p an ordinary variable: DE (or lo, hi) gets the word and p
+    // moves on, in one pass over it.
+    private popWord(e: Extract<Expr, { k: "deref" }>, lo = "e", hi = "d"): Frag | undefined {
+        const p = peel16(e.p);
+        if (p.k !== "inc" || !p.post || p.d !== 2 || p.l.k !== "sym" || this.home(p.l)) return undefined;
+        const vol = e.t.vol;
+        const m = this.mem(p.l);
+        return [{ op: "lhld", mem: m }, { ...mov(lo, "m"), vol }, ins("inx", "h"), { ...mov(hi, "m"), vol }, ins("inx", "h"), { op: "shld", mem: m }];
     }
 
     // l in HL and r in DE (either way round when swap is allowed).
@@ -788,7 +807,7 @@ export class Gen {
             if (want === 0 && x.k === "num") return [lxi("b", x.v)];
             if (want === 0 && x.k === "addr") return [lxi("b", this.addrImm(x))];
             if (want === 0 && size1(peel16(r.k === "cast" ? r.e : r)) && fits8(r)) return [...this.g8(r), mov("c", "a"), mvi("b", 0)];
-            if (want === 0 && x.k === "deref" && !size1(x)) return [...this.g16(x.p), { ...mov("c", "m"), vol: x.t.vol }, ins("inx", "h"), { ...mov("b", "m"), vol: x.t.vol }];
+            if (want === 0 && x.k === "deref" && !size1(x)) return this.popWord(x, "c", "b") ?? [...this.g16(x.p), { ...mov("c", "m"), vol: x.t.vol }, ins("inx", "h"), { ...mov("b", "m"), vol: x.t.vol }];
             return [...this.g16(r), mov("b", "h"), mov("c", "l"), ...give()];
         }
         if (l.k === "sym") {

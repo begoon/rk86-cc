@@ -32,9 +32,12 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 ## 6. Tune on Lantern
 - Profile the Lantern demo in the simulator: T-states per function, and the hottest loops.
 - Improve the code generator where that code is weak; Lantern's size and speed are the measure, and the host comparison keeps the game the same.
-- The first profile: `flood` 25% of the demo, `draw` 17%, `lit_row` 13%, `lit_wall` 6%. Done so far (Lantern 7720 → 7625 bytes, the demo 3.6% faster):
+- The first profile: `flood` 25% of the demo, `draw` 17%, `lit_row` 13%, `lit_wall` 6%. Done so far (Lantern 7720 → 7575 bytes, the demo 4.2% faster):
   - where paths join, places equal on every path keep one value, so a variable stored in each branch and read after the join is neither stored nor read (`strings` 12% faster, `sieve` 4%);
   - a byte plus a constant compared with another, as in `x < w - 1`, takes 8 bits and the carry instead of a 16-bit subtraction.
+  - a register copied only to be read, as in `mov d,b; mov e,c; ...; sub e; sbb d`, is read where it is (`sub c; sbb b`);
+  - `*p++` of a word reads it and moves `p` on in one pass, instead of moving `p` first and stepping back.
+- Tried and dropped: the `offset[k]` loop in `flood` as a pointer loop is 3.6% slower (a pointer in memory costs more than a byte counter in B); unrolled it is 6% faster but 151 bytes bigger.
 - Left: only B, C and BC hold variables, so `flood` keeps `i`, `j` and its pointers in memory; `a[i]` with `i` counting adds the base on every pass.
 
 ## 7. Release 0.3.0

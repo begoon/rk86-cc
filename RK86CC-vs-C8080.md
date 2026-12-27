@@ -87,11 +87,11 @@ matched the host's C compiler.
 | long_hash | 142275 | 390 | 413129 | 498 | 2.90x |
 | divide_digits | 79060 | 251 | 223369 | 343 | 2.83x |
 | divide_plain | 57473 | 253 | 112343 | 343 | 1.95x |
-| crc16 | 72910 | 231 | 141198 | 337 | 1.94x |
+| crc16 | 72270 | 229 | 141198 | 337 | 1.95x |
 | fib_recursive (C8080 with `-S`) | 176634 | 130 | 334529 | 289 | 1.89x |
-| strings | 152897 | 322 | 252595 | 436 | 1.65x |
+| strings | 152697 | 321 | 252595 | 436 | 1.65x |
 | bubble_sort | 332951 | 283 | 480458 | 380 | 1.44x |
-| matrix_int | 129211 | 441 | 186294 | 573 | 1.44x |
+| matrix_int | 129211 | 438 | 186294 | 573 | 1.44x |
 | sieve | 880983 | 230 | 1115558 | 307 | 1.27x |
 | life | 1230559 | 641 | 1523262 | 914 | 1.24x |
 | screen_fill | 789839 | 245 | 974305 | 319 | 1.23x |
@@ -206,7 +206,7 @@ fuzzer learn to write struct assignments.
 C8080 has been used for complete programs: 2048, Color Lines, a Sokoban, Tetris
 and a file manager are among its examples, and its 2048 for the RK86 starts
 in the rk86.ru emulator. rk86-cc has the small programs in `examples/` and
-one complete game, Lantern (7.6 KB), checked there with the real monitor ROM. Neither was tested on real hardware
+one complete game, Lantern (7.4 KB), checked there with the real monitor ROM. Neither was tested on real hardware
 for this comparison.
 
 ## Method and limits
