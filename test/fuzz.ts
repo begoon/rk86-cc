@@ -679,8 +679,99 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
         const call = (x: string, m: (a: { rk: string; host: string }) => string) => `  { const char *f = "${x}"; int n = snprintf(text, ${size}, ${computed ? "f" : `"${x}"`}${list(m)}); printf("%s %d ", text, n); }`;
         both(call(a, (x) => x.rk), call(b, (x) => x.host));
     }
+    both("  initializers(33, 1234);");
     both("}");
-    return { rk, host };
+    initializers();
+    return { rk: "void initializers(char v, int w);\n" + rk, host: "void initializers(unsigned char v, short w);\n" + host };
+
+    // Random struct types, with unnamed members and unions, and initializers
+    // for them: nested braces or none, designators in any order, values set twice.
+    function initializers() {
+        type Node = { k: "one"; t: T } | { k: "arr"; of: Node; n: number } | { k: "struct"; union: boolean; m: { name: string; of: Node }[] };
+        let field = 0;
+        const one = (t: T): Node => ({ k: "one", t });
+        const node = (d: number): Node => {
+            const k = rnd(d > 0 ? 7 : 3);
+            if (k < 3) return one(pick(types));
+            if (k === 3) return { k: "arr", of: one(pick(types)), n: 1 + rnd(4) };
+            if (k === 4) return { k: "arr", of: node(d - 1), n: 1 + rnd(3) };
+            return aggregate(d);
+        };
+        const aggregate = (d: number): Node => {
+            const name = () => (rnd(3) ? `n${field++}` : "");
+            // every member of a union has its two bytes, so that all can be printed
+            if (rnd(3) === 0) return { k: "struct", union: true, m: [
+                { name: `n${field++}`, of: one("int") },
+                { name: `n${field++}`, of: { k: "arr", of: one("char"), n: 2 } },
+                { name: name(), of: { k: "struct", union: false, m: [{ name: `n${field++}`, of: one("char") }, { name: `n${field++}`, of: one("signed char") }] } },
+            ].sort(() => rnd(3) - 1) as { name: string; of: Node }[] };
+            return { k: "struct", union: false, m: Array.from({ length: 1 + rnd(4) }, () => {
+                const of = node(d - 1);
+                return { name: of.k === "struct" ? name() : `n${field++}`, of };
+            }) };
+        };
+        const type = (n: Node, name: string, h: boolean): string => {
+            if (n.k === "one") return `${h ? H[n.t] : n.t} ${name};`;
+            if (n.k === "arr") return type(n.of, `${name}[${n.n}]`, h);
+            return `${n.union ? "union" : "struct"} { ${n.m.map((m) => type(m.of, m.name, h)).join(" ")} } ${name};`;
+        };
+        const size = (n: Node) => (n.k === "arr" ? n.n : n.k === "struct" ? (n.union ? 1 : n.m.length) : 1);
+        const at = (n: Node, i: number): Node => (n.k === "arr" ? n.of : n.k === "struct" ? n.m[i].of : n);
+        const atom = (local: boolean): string => (local && rnd(3) === 0 ? pick(["v", "w & 127", "v + 1"]) : `${rnd(120)}`);
+        // The values of n without braces: all of them, so that the next one starts a new member.
+        const flat = (n: Node, local: boolean): string[] => (n.k === "one" ? [atom(local)] : Array.from({ length: size(n) }, (_, i) => flat(at(n, i), local)).flat());
+        const init = (n: Node, local: boolean): string => {
+            if (n.k === "one") return atom(local);
+            const out: string[] = [];
+            let i = 0; // the next member; -1: only a designator can follow
+            for (let left = 1 + rnd(5); left > 0; left--) {
+                if (i < 0 || i >= size(n) || rnd(4) === 0) {
+                    let path = "";
+                    let x: Node = n;
+                    let steps = 0;
+                    for (;;) {
+                        const y: Node = x;
+                        if (y.k === "one") break;
+                        i = rnd(y.k === "struct" ? y.m.length : y.n);
+                        const unnamed = y.k === "struct" && !y.m[i].name;
+                        if (y.k === "arr") path += `[${i}]`;
+                        else if (!unnamed) path += `.${y.m[i].name}`;
+                        x = at(y, i);
+                        steps++;
+                        if (!unnamed && rnd(2)) break;
+                    }
+                    out.push(`${path} = ${init(x, local)}`);
+                    i = steps > 1 || (n.k === "struct" && n.union) ? -1 : i + 1;
+                } else {
+                    const x = at(n, i++);
+                    const values = x.k !== "one" && rnd(2) ? flat(x, local) : [init(x, local)];
+                    if (values.length > 1 && rnd(4) === 0) {
+                        values.length = 1 + rnd(values.length - 1);
+                        i = -1;
+                    }
+                    out.push(...values);
+                }
+            }
+            return `{ ${out.join(", ")} }`;
+        };
+        const show = (n: Node, path: string): string[] => {
+            if (n.k === "one") return [`${print(n.t)}(${path});`];
+            if (n.k === "arr") return Array.from({ length: n.n }, (_, i) => show(n.of, `${path}[${i}]`)).flat();
+            return n.m.flatMap((m) => show(m.of, m.name ? `${path}.${m.name}` : path));
+        };
+        const checks: string[] = [];
+        for (let k = 0; k < 3; k++) {
+            let root = aggregate(2);
+            if (rnd(4) === 0) root = { k: "arr", of: root, n: 1 + rnd(3) };
+            const [g, l, s] = [init(root, false), init(root, true), init(root, false)];
+            both(`${type(root, `IT${k}`, false)}`.replace(/^/, "typedef "), `${type(root, `IT${k}`, true)}`.replace(/^/, "typedef "));
+            both(`IT${k} ig${k} = ${g};`);
+            checks.push(`  { IT${k} x = ${l}; static IT${k} y = ${s}; ${["ig" + k, "x", "y"].flatMap((x) => show(root, x)).join(" ")} }`);
+        }
+        both("void initializers(char v, int w) {", "void initializers(unsigned char v, short w) {");
+        for (const c of checks) both(c);
+        both("}");
+    }
 }
 
 const count = +(process.argv[2] ?? 200);

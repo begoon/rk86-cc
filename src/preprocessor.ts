@@ -203,9 +203,11 @@ export class Preprocessor {
     private substitute(m: Macro, args: Tok[][], at: Tok): Tok[] {
         const out: Tok[] = [];
         const param = (t?: Tok) => (t?.k === "id" && m.params ? m.params.indexOf(t.s) : -1);
-        const paste = (l: Tok | undefined, r: Tok | undefined): Tok[] => {
-            if (!l) return r ? [r] : [];
-            if (!r) return [l];
+        // Stands for an empty argument next to ##.
+        const nothing: Tok = { k: "op", s: "", file: at.file, line: at.line };
+        const paste = (l: Tok, r: Tok): Tok[] => {
+            if (!l.s) return [r];
+            if (!r.s) return [l];
             return tokenize(l.s + r.s, at.file, this.opts).map((x) => ({ ...x, line: at.line, first: false }));
         };
         for (let n = 0; n < m.body.length; n++) {
@@ -219,15 +221,21 @@ export class Preprocessor {
                 const r = m.body[++n];
                 const rp = param(r);
                 const right = rp >= 0 ? args[rp].slice() : [r];
-                out.push(...paste(out.pop(), right.shift()), ...right);
+                if (m.variadic && r.s === "__VA_ARGS__" && m.body[n - 2].s === ",") {
+                    // , ## __VA_ARGS__ drops the comma when there are no arguments
+                    if (right.length) out.push(...this.expand(right));
+                    else out.pop();
+                    continue;
+                }
+                out.push(...paste(out.pop() ?? nothing, right.shift() ?? nothing), ...right);
                 continue;
             }
             const p = param(t);
             if (p < 0) out.push(t);
-            else if (m.body[n + 1]?.s === "##") out.push(...args[p]);
+            else if (m.body[n + 1]?.s === "##") out.push(...(args[p].length ? args[p] : [nothing]));
             else out.push(...this.expand(args[p]));
         }
-        return out;
+        return out.filter((t) => t !== nothing);
     }
 
     private evaluate(line: Tok[], at: Tok): number {

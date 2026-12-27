@@ -5,7 +5,9 @@ import type { SourceReader } from "../src/preprocessor.ts";
 import { errorLine } from "./error-line.ts";
 import { highlightAsm, highlightC } from "./highlight.ts";
 
+import assertH from "../lib/assert.h" with { type: "text" };
 import ctypeH from "../lib/ctype.h" with { type: "text" };
+import limitsH from "../lib/limits.h" with { type: "text" };
 import rk86H from "../lib/rk86.h" with { type: "text" };
 import stdargH from "../lib/stdarg.h" with { type: "text" };
 import stdboolH from "../lib/stdbool.h" with { type: "text" };
@@ -23,7 +25,7 @@ import snake from "../examples/snake.c" with { type: "text" };
 import tally from "../examples/tally.c" with { type: "text" };
 
 const headers: Record<string, string> = {
-    "ctype.h": ctypeH, "rk86.h": rk86H, "stdarg.h": stdargH, "stdbool.h": stdboolH, "stddef.h": stddefH,
+    "assert.h": assertH, "ctype.h": ctypeH, "limits.h": limitsH, "rk86.h": rk86H, "stdarg.h": stdargH, "stdbool.h": stdboolH, "stddef.h": stddefH,
     "stdint.h": stdintH, "stdio.h": stdioH, "stdlib.h": stdlibH, "string.h": stringH,
 };
 const examples: Record<string, string> = { hello, snake, lantern, tally, sieve, registers };

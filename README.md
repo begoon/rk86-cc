@@ -73,15 +73,16 @@ formulas, copying that adjusts references, and saving to tape.
 - `char` (unsigned), `signed char`, 16-bit `int` and `unsigned`, 32-bit `long`
   and `unsigned long`, `_Bool`, pointers, arrays, `struct`, `union`, `enum`, `typedef`, function pointers.
 - Structs and unions passed to and returned from functions by value.
-- Compound literals, `(struct P){ 1, 2 }`, `_Static_assert`, and a flexible
-  array at the end of a struct, `char text[]`.
+- Compound literals, `(struct P){ 1, 2 }`, `_Static_assert`, `__func__`, and a
+  flexible array at the end of a struct, `char text[]`.
 - An `enum` takes one byte when all its constants fit in 0..255 or -128..127,
   otherwise two; the constants themselves are `int`.
 - All C statements, all initializers, prototypes and K&R definitions, and a
   full preprocessor.
 - Functions with variable arguments (`stdarg.h`), `sprintf`, `snprintf`,
   `vprintf`, `vsprintf`, `vsnprintf`.
-- **Not supported:** `long long`, `float`, bit-fields, structs in `...`.
+- **Not supported:** `long long`, `float`, bit-fields, structs in `...`,
+  `_Generic`, `typeof`, `setjmp`.
 - `printf` with a literal format becomes direct calls at compile time, so it is
   small. A format computed at run time, `*`, a precision, or the flags `-`, `+`
   and space bring in a format interpreter (about 1 KB, 1.6 KB if some format
@@ -91,7 +92,8 @@ formulas, copying that adjusts references, and saving to tape.
   Cyrillic on this machine, so use upper case or `--upper`.
 
 Headers: `rk86.h` (monitor, screen, keyboard, sound), `stdio.h`, `stdarg.h`,
-`stdlib.h`, `string.h`, `ctype.h`, `stdint.h`, `stddef.h`, `stdbool.h`.
+`stdlib.h`, `string.h`, `ctype.h`, `limits.h`, `assert.h`, `stdint.h`,
+`stddef.h`, `stdbool.h`.
 Functions that are not used take no space.
 
 `malloc`, `calloc`, `realloc` and `free` take memory from the end of the
@@ -99,8 +101,10 @@ program's variables up to 256 bytes below the stack pointer;
 `#define MALLOC_RESERVE n` before `#include <stdlib.h>` changes the reserve.
 Freed blocks merge with their neighbours. `stdlib.h` also has `atoi`, `atol`,
 `strtol` (which wraps around instead of stopping at `LONG_MAX`), `qsort`,
-`rand`; `string.h` has the `mem` and `str` functions, `strncpy`, `strncmp`,
-`strrchr`, `strstr` and `memchr` among them.
+`bsearch`, `rand`; `string.h` has the `mem` and `str` functions, `strncpy`,
+`strncmp`, `strrchr`, `strstr`, `strtok` and `memchr` among them. A failed
+`assert` prints the condition with its file and line, in capitals, and returns
+to the monitor.
 
 ## Close to the machine
 

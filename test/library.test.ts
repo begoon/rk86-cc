@@ -102,3 +102,54 @@ test("ctype.h agrees with C on every ASCII character", () => {
     names.forEach((n, k) => expect(n + out.slice(k * 256, k * 256 + 256)).toBe(n + chars.map((c) => +is[n].test(c)).join("")));
     expect(out.slice(names.length * 256)).toBe(chars.slice(32, 127).map((c) => c.toUpperCase() + c.toLowerCase()).join(""));
 });
+
+test("strncat, strspn, strcspn, strpbrk and strtok", () => {
+    const out = output(`#include <string.h>
+int main() {
+    char b[12] = "AB", list[] = ",ONE,;TWO;", *p;
+    strncat(b, "CDE", 2); strncat(b, "F", 5); strncat(b, "XYZ", 0);
+    printf("%s %u %u %u ", b, strspn(b, "BA"), strcspn(b, "ED"), strcspn(b, "?"));
+    printf("%s %d|", strpbrk(b, "FC"), strpbrk(b, "?") == NULL);
+    for (p = strtok(list, ",;"); p; p = strtok(NULL, ",;")) printf("<%s>", p);
+    printf("%d%d", strtok(NULL, ",") == NULL, strtok(b, "ABCDF") == NULL);
+    return 0;
+}`);
+    expect(out).toBe("ABCDF 2 3 5 CDF 1|<ONE><TWO>11");
+});
+
+test("bsearch finds every element and nothing else, for every length", () => {
+    const out = output(`#include <stdlib.h>
+int less(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+int main() {
+    int a[9], n, k, bad = 0;
+    for (k = 0; k < 9; k++) a[k] = k * 2 + 1;
+    for (n = 0; n <= 9; n++)
+        for (k = 0; k < 20; k++) {
+            int *p = bsearch(&k, a, n, sizeof a[0], less);
+            int *want = (k & 1) && k / 2 < n ? a + k / 2 : NULL;
+            if (p != want) bad++;
+        }
+    printf("%d %ld %ld", bad, labs(-70000), labs(5));
+    return EXIT_SUCCESS;
+}`);
+    expect(out).toBe("0 70000 5");
+});
+
+test("limits.h holds in #if and in expressions", () => {
+    const out = output(`#include <limits.h>
+#if INT_MAX != 32767 || CHAR_MIN != 0
+#error limits
+#endif
+int main() {
+    int low = INT_MIN; long far = LONG_MIN;
+    printf("%d %d %u %ld %ld %lu %d", low, INT_MAX, UINT_MAX, far, LONG_MAX, ULONG_MAX, SCHAR_MIN + CHAR_BIT);
+    return 0;
+}`);
+    expect(out).toBe("-32768 32767 65535 -2147483648 2147483647 4294967295 -120");
+});
+
+test("assert.h", () => {
+    const program = (first: string) => `${first}\n#include <assert.h>\nint main() { int x = 3; assert(x == 3); putchar('1');\nassert(x > 5);\nputchar('2'); return 0; }`;
+    expect(output(program(""))).toBe("1\r\nASSERT TEST.C:5: X > 5");
+    expect(output(program("#define NDEBUG"))).toBe("12");
+});

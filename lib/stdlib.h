@@ -6,8 +6,11 @@
 #define RAND_MAX 0x7FFF
 #define abs(x) __abs(x)
 #define exit(code) rk_exit()
+#define EXIT_SUCCESS 0
+#define EXIT_FAILURE 1
 
 int __abs(int x) { return x < 0 ? -x : x; }
+long labs(long x) { return x < 0 ? -x : x; }
 
 // A 16-bit xorshift generator: period 65535.
 unsigned __rand_state = 1;
@@ -114,6 +117,21 @@ void qsort(void *base, size_t n, size_t size, int (*compare)(const void *, const
             }
         }
     }
+}
+void *bsearch(const void *key, const void *base, size_t n, size_t size, int (*compare)(const void *, const void *)) {
+    const char *from = base;
+    while (n) {
+        size_t half = n >> 1;
+        const char *p = from + half * size;
+        int c = compare(key, p);
+        if (!c) return (void *)p;
+        if (c > 0) {
+            from = p + size;
+            n--;
+        }
+        n = c > 0 ? n - half : half;
+    }
+    return NULL;
 }
 
 // ------------------------------------------------------------ memory

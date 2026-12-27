@@ -182,3 +182,39 @@ void *memchr(const void *s, char c, size_t n) {
         if (*p == c) return (void *)p;
     return NULL;
 }
+char *strncat(char *to, const char *from, size_t n) {
+    char *p = to;
+    while (*p) p++;
+    for (; n && *from; n--) *p++ = *from++;
+    *p = 0;
+    return to;
+}
+size_t strcspn(const char *s, const char *set) {
+    const char *p = s;
+    while (*p && !strchr(set, *p)) p++;
+    return p - s;
+}
+size_t strspn(const char *s, const char *set) {
+    const char *p = s;
+    while (*p && strchr(set, *p)) p++;
+    return p - s;
+}
+char *strpbrk(const char *s, const char *set) {
+    s += strcspn(s, set);
+    return *s ? (char *)s : NULL;
+}
+char *__strtok_next;
+char *strtok(char *s, const char *set) {
+    char *end;
+    if (!s) s = __strtok_next;
+    if (!s) return NULL;
+    s += strspn(s, set);
+    end = s + strcspn(s, set);
+    __strtok_next = NULL;
+    if (end == s) return NULL;
+    if (*end) {
+        *end = 0;
+        __strtok_next = end + 1;
+    }
+    return s;
+}

@@ -167,6 +167,37 @@ int CAT(va, lue) = 3; int SELF = 4;
     });
 });
 
+describe("initializers", () => {
+    const show = (decl: string, expr: string, before = "") => expect(main(`${before} printf("%d %d %d %d", ${expr});`, decl));
+    test("a designator inside a member, and what follows it", () => {
+        show("struct P { int x, y; }; struct P p[3] = { [1].y = 4, 5 };", "p[0].y, p[1].x, p[1].y, p[2].x").toBe("0 0 4 5");
+        show("struct { int k; struct { char c[3]; int v; } in; } s = { .in.c[1] = 7, 8, 9 };", "s.k, s.in.c[1], s.in.c[2], s.in.v").toBe("0 7 8 9");
+        show("struct P { int x, y; }; struct { struct P p; int z; } s = { 1, .z = 3 };", "s.p.x, s.p.y, s.z, 0").toBe("1 0 3 0");
+    });
+    test("an unnamed struct or union is one member", () => {
+        const u = "struct S { int k; union { int i; char c[2]; }; int z; };";
+        show(`${u} struct S s = { 1, 2, 3 };`, "s.k, s.i, s.z, 0").toBe("1 2 3 0");
+        show(u, "s.k, s.i, s.z, 0", "int q = 2; struct S s = { 1, q, 3 };").toBe("1 2 3 0");
+        show(`${u} struct S s = { 1, .c = { 4, 5 }, 6 };`, "s.k, s.c[0], s.c[1], s.z").toBe("1 4 5 6");
+        show("struct { int k; struct { char a, b; }; int z; } s = { 1, { 2 }, 4 };", "s.k, s.a, s.b, s.z").toBe("1 2 0 4");
+    });
+    test("the last value of an element counts", () => {
+        show("int a[4] = { 1, 2, 3, [1] = 9, 8 };", "a[0], a[1], a[2], a[3]").toBe("1 9 8 0");
+        show("", "a[0], a[1], a[2], a[3]", "int q = 5; int a[4] = { q, q, 3, [0] = 9, [2] = q, [1] = 7 };").toBe("9 7 5 0");
+        show("union { char c[2]; int i; } u = { .i = 0x4142, .c = { 7 } };", "u.c[0], u.c[1], 0, 0").toBe("7 0 0 0");
+    });
+});
+
+describe("small things real programs use", () => {
+    test("__func__", () => expect(main('printf("%s ", __func__); other();', 'void other(void) { printf("%s", __func__); }')).toBe("main other"));
+    test("_Noreturn and qualifiers in array parameters", () =>
+        expect(main('int a[3] = { 1, 2, 3 }; if (!a[0]) die(); printf("%d", f(a, a));', "_Noreturn void die(void) { for (;;); } int f(int a[static 3], int b[const]) { return a[2] + b[1]; }")).toBe("5"));
+    test(", ## __VA_ARGS__ and empty arguments of ##", () => {
+        expect(main('LOG("a"); LOG("%d%d", ONE, 2);', "#define ONE 1\n#define LOG(f, ...) printf(f, ##__VA_ARGS__)\n")).toBe("a12");
+        expect(main('printf("%d %d %d", J(,2), J(3,), K(,,4));', "#define J(a, b) one a##b\n#define K(a, b, c) one a##b##c\n#define one 10 *\n")).toBe("20 30 40");
+    });
+});
+
 describe("compound literals and static assertions", () => {
     const P = "struct P { int x, y; }; int get(struct P *p) { return p->y; } int sum(struct P p) { return p.x + p.y; }";
     test("as arguments and values", () => expect(main('struct P a; a = (struct P){ 3, 4 }; printf("%d %d %d %d", sum((struct P){ 1, 2 }), get(&(struct P){ .y = 5 }), a.y, (struct P){ 9, 10 }.y);', P)).toBe("3 5 4 10"));
@@ -190,6 +221,7 @@ describe("errors", () => {
         ["void main() { int a[2]; a = 0; }", "cannot be assigned to"], ["void main() { goto x; }", "label x is not defined"], ["void main() { int a; int a; }", "already declared"],
         ["int v; void main() { v = 1 / 0; }", "division by zero"], ['_Static_assert(sizeof(int) == 4, "int is 4");', "static assertion failed: int is 4"],
         ["_Static_assert(0);", "static assertion failed"], ["int x; _Static_assert(x);", "a constant is needed"], ["struct T; void main() { (struct T){ 1 }; }", "cannot be a compound literal"],
+        ["int a[2] = { [5] = 1 };", "the array has no element 5"], ["int a[2] = { [0].x = 1 };", "int has no members"], ["struct { union { int a; }; } s = { .b = 1 };", "no field b"],
     ])("%s", (src, message) => {
         let text = "";
         try {

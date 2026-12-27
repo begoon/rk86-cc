@@ -6,9 +6,17 @@ import {
 import { BC, placeMask } from "./ins.ts";
 import { CError, tokenize, type Tok } from "./lexer.ts";
 
+// One value of an initializer, for the object of type t at off.
+interface InitItem {
+    off: number;
+    t: CType;
+    e: Expr;
+    at: Tok;
+}
 interface Tag {
     name: string;
     fields?: Field[];
+    members?: Field[]; // as declared: an anonymous struct or union is one, without a name
     size: number;
     union: boolean;
 }
@@ -42,7 +50,7 @@ interface Decl {
 }
 
 const typeWords = new Set(["void", "char", "short", "int", "long", "signed", "unsigned", "float", "double", "_Bool", "struct", "union", "enum"]);
-const quals = new Set(["const", "volatile", "restrict", "register", "auto", "inline", "__inline"]);
+const quals = new Set(["const", "volatile", "restrict", "register", "auto", "inline", "__inline", "_Noreturn"]);
 const storage = new Set(["typedef", "static", "extern"]);
 const attrWords = new Set(["__at", "__align", "__reg", "__clobbers", "__returns", "__naked", "__printf", "__format"]);
 const regVars: Record<string, CType> = { A: U8, B: U8, C: U8, D: U8, E: U8, H: U8, L: U8, BC: UINT, DE: UINT, HL: UINT, SP: UINT, CY: BOOL, ZF: BOOL };
@@ -237,6 +245,7 @@ export class Parser {
             if (tag.fields) this.fail(`${name} is already defined`);
             this.p++;
             const fields: Field[] = [];
+            const members: Field[] = [];
             let off = 0;
             let size = 0;
             while (!this.accept("}")) {
@@ -252,6 +261,7 @@ export class Parser {
                         if (t.k === "func" || t.k === "void" || (t.k === "arr" && t.n < 0 && !flexible) || (t.k === "struct" && !t.tag.fields)) this.fail(`field ${n} has an incomplete type`);
                         if (fields.some((f) => f.name === n)) this.fail(`duplicate field ${n}`);
                         fields.push({ name: n, t, off: union ? 0 : off });
+                        members.push(fields.at(-1)!);
                         off += sizeOf(t);
                         size = union ? Math.max(size, sizeOf(t)) : off;
                     };
@@ -259,6 +269,7 @@ export class Parser {
                         // anonymous struct or union: its fields join this one
                         const at = union ? 0 : off;
                         for (const f of spec.t.tag.fields) fields.push({ ...f, off: at + f.off });
+                        members.push({ name: "", t: spec.t, off: at });
                         off += sizeOf(spec.t);
                         size = union ? Math.max(size, sizeOf(spec.t)) : off;
                     } else {
@@ -270,6 +281,7 @@ export class Parser {
                 this.expect(";");
             }
             tag.fields = fields;
+            tag.members = members;
             tag.size = size;
         }
         return { k: "struct", tag };
@@ -355,6 +367,8 @@ export class Parser {
             else if (!abstract) this.fail(`expected a name before "${this.tok.s}"`);
             const suffix = (): ((t: CType) => CType) => {
                 if (this.accept("[")) {
+                    // int a[static 3], char *argv[const]: only in parameters, and no news to us
+                    while (this.is("static") || (this.tok.k === "id" && quals.has(this.tok.s))) this.p++;
                     const n = this.is("]") ? -1 : this.constant();
                     if (n === 0) this.fail("an array cannot be empty");
                     this.expect("]");
@@ -535,8 +549,8 @@ export class Parser {
         if (this.accept("=")) {
             if (s.at !== undefined) this.fail(`${d.name} has a fixed address and cannot be initialized`, d.at);
             if (s.init) this.fail(`${d.name} is already initialized`, d.at);
-            const init: DataItem[] = [];
-            const n = this.initializer(s.t, (off, t, e, at) => init.push(...this.dataItem(off, t, e, at)));
+            const { n, items } = this.initializer(s.t);
+            const init = items.flatMap((i) => this.dataItem(i.off, i.t, i.e, i.at));
             if (s.t.k === "arr" && s.t.n < 0) s.t = { ...s.t, n };
             s.init = init;
             s.defined = true;
@@ -560,8 +574,18 @@ export class Parser {
         return this.fail("the initializer is not a constant", at);
     }
 
-    // Calls sink for every scalar; returns the number of elements of an array.
-    private initializer(t: CType, sink: (off: number, t: CType, e: Expr, at: Tok) => void): number {
+    // The scalars and whole structs that an initializer sets, and the number of
+    // elements of an array.
+    private initializer(t: CType): { n: number; items: InitItem[] } {
+        let items: InitItem[] = [];
+        const sink = (off: number, t: CType, e: Expr, at: Tok) => items.push({ off, t, e, at });
+        // A designator may go back to what is set already: the last value counts.
+        let designators = false;
+        const clear = (off: number, size: number) => {
+            if (designators) items = items.filter((i) => i.off + sizeOf(i.t) <= off || i.off >= off + size);
+        };
+        // The member of the union at this offset and depth that is set now.
+        const active = new Map<string, number>();
         // An expression read ahead for a struct member without braces: a whole
         // struct, or else the first scalar of the member.
         let pending: { e: Expr; at: Tok } | undefined;
@@ -572,6 +596,7 @@ export class Parser {
                 const e = pending.e;
                 if (e.t.k === "struct" && e.t.tag === t.tag) {
                     pending = undefined;
+                    clear(off, sizeOf(t));
                     sink(off, t, e, at);
                     return 1;
                 }
@@ -587,6 +612,7 @@ export class Parser {
                     }
                     const n = t.n < 0 ? data.length + 1 : t.n;
                     if (data.length > n) this.fail("the string is longer than the array", at);
+                    clear(off, n);
                     for (let k = 0; k < Math.min(n, data.length + 1); k++) sink(off + k, t.of, num(data[k] ?? 0, U8), at);
                     return n;
                 }
@@ -594,6 +620,7 @@ export class Parser {
             if (t.k === "arr" || t.k === "struct") {
                 const braced = !pending && this.accept("{");
                 if (!braced && off === 0 && this.depthOfInit === 0) this.fail("expected { in the initializer");
+                if (braced && !(t.k === "arr" && t.n < 0)) clear(off, sizeOf(t));
                 this.depthOfInit++;
                 const n = list(t, off, braced);
                 this.depthOfInit--;
@@ -607,54 +634,78 @@ export class Parser {
                 this.expect("}");
             }
             this.checkAssign(t, e, at);
+            clear(off, sizeOf(t));
             sink(off, t, e, at);
             return 1;
         };
-        const list = (t: CType, off: number, braced: boolean): number => {
-            const fields = t.k === "struct" ? t.tag.fields! : undefined;
-            const count = fields ? (t.k === "struct" && t.tag.union ? 1 : fields.length) : (t as { n: number }).n;
+        // The members of t. Without braces it takes as many values as it needs;
+        // named: it starts with a designator, the rest of one like .a[1].b
+        const list = (t: CType, off: number, braced: boolean, named = false): number => {
+            const fields = t.k === "struct" ? t.tag.members! : undefined;
+            const union = t.k === "struct" && t.tag.union;
+            const count = fields ? (union ? 1 : fields.length) : (t as { n: number }).n;
             let n = 0;
             let max = 0;
             while (pending || !this.is("}")) {
+                let deeper = false; // the designator goes on inside the member
                 if (pending) {
                     // the first member takes it
-                } else if (braced && this.is("[") && !fields) {
+                } else if ((braced || named) && this.is("[") && !fields) {
                     this.p++;
                     n = this.constant();
+                    if (n < 0 || (count >= 0 && n >= count)) this.fail(`the array has no element ${n}`);
                     this.expect("]");
-                    this.expect("=");
-                } else if (braced && this.is(".") && fields) {
-                    this.p++;
-                    const name = this.ident();
-                    n = fields.findIndex((f) => f.name === name);
+                    deeper = designator();
+                } else if ((braced || named) && this.is(".") && fields) {
+                    const name = this.toks[this.p + 1].s;
+                    n = fields.findIndex((f) => f.name === name || (!f.name && f.t.k === "struct" && f.t.tag.fields!.some((g) => g.name === name)));
                     if (n < 0) this.fail(`no field ${name}`);
-                    this.expect("=");
+                    designators = true;
+                    if (fields[n].name) {
+                        this.p += 2;
+                        deeper = designator();
+                    } else deeper = true; // it names a member of the anonymous one
                 } else if (count >= 0 && n >= count) {
                     if (!braced) return max;
                     this.fail("too many initializers");
                 }
-                if (fields) {
-                    const { t, off: at, name } = fields[n];
-                    if (t.k === "arr" && t.n < 0) this.fail(`${name} has no size of its own and cannot be initialized`);
-                    item(t, off + at);
+                named = false;
+                const of = fields ? fields[n].t : (t as { of: CType }).of;
+                const at = off + (fields ? fields[n].off : n * sizeOf(of));
+                if (fields && of.k === "arr" && of.n < 0) this.fail(`${fields[n].name} has no size of its own and cannot be initialized`);
+                if (union) {
+                    const key = `${off} ${this.depthOfInit}`;
+                    if ((active.get(key) ?? n) !== n) clear(off, sizeOf(t));
+                    active.set(key, n);
                 }
-                else {
-                    const of = (t as { of: CType }).of;
-                    item(of, off + n * sizeOf(of));
-                }
+                if (deeper) {
+                    if (of.k !== "arr" && of.k !== "struct") this.fail(`${typeName(of)} has no members`);
+                    this.depthOfInit++;
+                    list(of, at, false, true);
+                    this.depthOfInit--;
+                } else item(of, at);
                 n++;
                 max = Math.max(max, n);
                 if (!braced && count >= 0 && n >= count) return max;
+                // a designator belongs to the braces around
+                if (!braced && !pending && this.is(",") && (this.is(".", 1) || this.is("[", 1))) return max;
                 if (!pending && !this.is("}")) this.expect(",");
             }
             if (braced) this.expect("}");
             return max;
         };
+        // After a member's name or index: true if it is followed by another one.
+        const designator = (): boolean => {
+            designators = true;
+            if (this.is(".") || this.is("[")) return true;
+            this.expect("=");
+            return false;
+        };
         const depth = this.depthOfInit; // a compound literal may start one inside another
         this.depthOfInit = 0;
         const n = item(t, 0);
         this.depthOfInit = depth;
-        return n;
+        return { n, items };
     }
     private depthOfInit = 0;
 
@@ -728,11 +779,12 @@ export class Parser {
         const image: DataItem[] = [];
         const rest: Expr[] = [];
         const filled = new Set<number>();
-        const n = this.initializer(s.t, (off, t, e, at) => {
+        const { n, items } = this.initializer(s.t);
+        for (const { off, t, e, at } of items) {
             if (t.k === "struct") {
                 rest.push(this.assignTo({ k: "sym", s, off, t }, e, at));
                 for (let k = 0; k < sizeOf(t); k++) filled.add(off + k);
-                return;
+                continue;
             }
             const x = conv(e, t);
             if (x.k === "num" || (x.k === "addr" && !x.s.local)) image.push(...this.dataItem(off, t, x, at));
@@ -740,7 +792,7 @@ export class Parser {
                 rest.push({ k: "assign", t, l: { k: "sym", s, off, t }, r: x });
                 for (let k = 0; k < sizeOf(t); k++) filled.add(off + k);
             }
-        });
+        }
         if (s.t.k === "arr" && s.t.n < 0) s.t = { ...s.t, n };
         const size = sizeOf(s.t);
         if (image.length === 0 && filled.size >= size) {
@@ -1231,8 +1283,8 @@ export class Parser {
         const fn = this.fn;
         if (!fn) {
             const s: Sym = { name: "", asm: this.asmName("literal"), kind: "var", t, defined: true };
-            const init: DataItem[] = [];
-            const n = this.initializer(t, (off, ft, e, at) => init.push(...this.dataItem(off, ft, e, at)));
+            const { n, items } = this.initializer(t);
+            const init = items.flatMap((i) => this.dataItem(i.off, i.t, i.e, i.at));
             if (t.k === "arr" && t.n < 0) s.t = { ...t, n };
             s.init = init;
             this.globals.push(s);
@@ -1468,6 +1520,7 @@ export class Parser {
             const s = this.find(t.s);
             if (!s) {
                 if (t.s === this.longFormat.s.name) return this.lvalueOf(this.longFormat.s);
+                if (t.s === "__func__" && this.fn) return this.lvalueOf(this.stringSym([...this.fn.sym.name].map((c) => c.charCodeAt(0))));
                 if (t.s === "__va_start") {
                     const fn = this.fn;
                     if (!fn || !(fn.sym.t as FuncType).variadic) return this.fail("va_start works only in a function with ...", t);

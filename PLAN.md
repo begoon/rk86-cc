@@ -76,6 +76,15 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 ## 13. Release 0.4.1 (done)
 - What landed since 0.4.0: struct results straight to their destination, values kept around loops. No change to the language.
 
+## 14. A wider look at the language (done)
+- 116 small programs, each using one ordinary feature of C, compared with the host compiler. Three things compiled without an error into wrong code, all in initializers; they date from the first version:
+  - the members of an unnamed struct or union were counted one by one, so `{ 1, 2, 3 }` filled the wrong ones;
+  - a value set again by a later designator, as in `{ 1, 2, 3, [1] = 9 }`, sometimes kept the first;
+  - `int a[2] = { [5] = 1 }` was accepted.
+- The fuzzer writes random struct types and initializers for them now.
+- Added: designators such as `.pos.x` and `[1].y`, `__func__`, `_Noreturn`, `int a[static 3]`, `, ##__VA_ARGS__`, `limits.h`, `assert.h`, `strncat`, `strspn`, `strcspn`, `strpbrk`, `strtok`, `bsearch`, `labs`.
+- Left out until a real program needs them: bit-fields, `_Generic`, `typeof`, `setjmp`, `div`, case ranges.
+
 ## Not planned
 - `long long`, `float`, and other machines: large, and of little use on the RK86.
 

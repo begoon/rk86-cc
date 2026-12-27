@@ -17,7 +17,7 @@ export type CType = { vol?: boolean; konst?: boolean } & (
     | { k: "int"; size: 1 | 2 | 4; signed: boolean; bool?: boolean }
     | { k: "ptr"; to: CType }
     | { k: "arr"; of: CType; n: number } // n < 0: size not known yet
-    | { k: "struct"; tag: { name: string; fields?: Field[]; size: number; union: boolean } }
+    | { k: "struct"; tag: { name: string; fields?: Field[]; members?: Field[]; size: number; union: boolean } }
     | { k: "func"; ret: CType; params: Param[]; variadic?: boolean; old?: boolean; at?: number; clobbers?: number; returns?: string; wide?: boolean } // wide: a long in DE:HL, see long.ts
 );
 export type FuncType = Extract<CType, { k: "func" }>;
