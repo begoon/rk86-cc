@@ -241,6 +241,12 @@ const unsigned powers[] = { 100, 10, 1 };`;
     test("and is still right", () => expect(output(`${source}\nint main(void) { printf("%u %u %u", digits(987, powers), digits(5, powers), digits(0, powers)); return 0; }`)).toBe("24 5 0"));
 });
 
+test("a switch case that only calls a function becomes a jump to it", () => expect(output(`unsigned char g;
+void a(void) { g++; }
+void b(void) { g += 2; }
+void f(unsigned char x) { switch (x) { case 1: b(); break; case 7: a(); break; default: g = 9; } }
+int main(void) { f(1); printf("%d", g); f(7); printf("%d", g); f(5); printf("%d", g); return 0; }`)).toBe("239"));
+
 describe("values where paths join", () => {
     const source = `unsigned char t[4];
 void f(unsigned char c) {

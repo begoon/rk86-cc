@@ -37,6 +37,7 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
   - a byte plus a constant compared with another, as in `x < w - 1`, takes 8 bits and the carry instead of a 16-bit subtraction.
   - a register copied only to be read, as in `mov d,b; mov e,c; ...; sub e; sbb d`, is read where it is (`sub c; sbb b`);
   - `*p++` of a word reads it and moves `p` on in one pass, instead of moving `p` first and stepping back.
+- Found on the way by the fuzzer: a `switch` case ending in a call could crash the compiler (0.2.0 has the bug); fixed.
 - Tried and dropped: the `offset[k]` loop in `flood` as a pointer loop is 3.6% slower (a pointer in memory costs more than a byte counter in B); unrolled it is 6% faster but 151 bytes bigger.
 - Left: only B, C and BC hold variables, so `flood` keeps `i`, `j` and its pointers in memory; `a[i]` with `i` counting adds the base on every pass.
 

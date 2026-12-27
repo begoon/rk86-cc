@@ -63,11 +63,11 @@ function cleanJumps(code: Ins[]): Ins[] {
                 }
                 // jcc over a jmp
                 const j = code[n + 1];
-                if (isCondJump(i) && j?.op === "jmp" && j.asm === undefined && !j.defs && next(n + 2) === next(at.get(i.to!) ?? -1) && at.has(i.to!)) {
+                if (isCondJump(i) && j?.op === "jmp" && j.asm === undefined && !j.defs && at.has(i.to!) && next(n + 2) === next(at.get(i.to!)!)) {
                     i = { ...i, op: "j" + invert[i.op.slice(1)], to: j.to };
                     n++;
                     changed = true;
-                } else if (isCondJump(i) && j?.op === "ret" && j.asm === undefined && next(n + 2) === next(at.get(i.to!) ?? -1) && at.has(i.to!)) {
+                } else if (isCondJump(i) && j?.op === "ret" && j.asm === undefined && at.has(i.to!) && next(n + 2) === next(at.get(i.to!)!)) {
                     i = { op: "r" + invert[i.op.slice(1)], uses: j.uses };
                     n++;
                     changed = true;
