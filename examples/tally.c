@@ -45,6 +45,7 @@ struct Cell {
     enum Kind kind;
     enum State state;
     enum Error error;
+    u8 changed; // not on the screen yet
     char text[];
 };
 
@@ -101,8 +102,9 @@ void draw_row(u8 row) {
     if (row >= 9) line[0] = '0' + (row + 1) / 10;
     line[1] = '0' + (row + 1) % 10;
     for (u8 x = 0; x < SHOWN_COLS; x++) {
-        const struct Cell *c = sheet[row][left + x];
+        struct Cell *c = sheet[row][left + x];
         if (!c) continue;
+        c->changed = 0;
         u8 start = LABEL + x * WIDTH;
         const char *text = c->text;
         memset(line + start, ' ', TEXT_WIDTH - start); // cut a long text on the left
@@ -139,6 +141,17 @@ void draw(void) {
     line[TEXT_WIDTH] = 0;
     put_line(HEADER, line);
     for (u8 y = 0; y < SHOWN_ROWS; y++) draw_row(top + y);
+    draw_contents();
+}
+
+// After an edit: the row of the cursor and those with new results.
+void draw_changed(void) {
+    for (u8 y = 0; y < SHOWN_ROWS; y++) {
+        struct Cell **p = &sheet[top + y][left];
+        u8 changed = top + y == cursor.row;
+        for (u8 x = 0; x < SHOWN_COLS && !changed; x++, p++) changed = *p && (*p)->changed;
+        if (changed) draw_row(top + y);
+    }
     draw_contents();
 }
 
@@ -435,6 +448,7 @@ void calculate(struct Cell *c) {
     if (*at) fail(SYNTAX);
     if (error == DEEP) c->state = STALE; // for the next pass
     else {
+        if (v != c->value || error != c->error) c->changed = 1;
         c->value = v;
         c->error = error;
         c->state = DONE;
@@ -451,7 +465,6 @@ void recalculate(void) {
     for (p = &sheet[0][0]; p < all; p++)
         if ((c = *p) != NULL && c->kind == FORMULA) {
             c->state = STALE;
-            c->error = NONE;
             stale++;
             end = p + 1; // after the last formula
         }
@@ -467,6 +480,7 @@ void recalculate(void) {
             for (p = &sheet[0][0]; p < end; p++)
                 if ((c = *p) != NULL && c->state == STALE) {
                     c->state = DONE;
+                    if (c->error != CYCLE) c->changed = 1;
                     c->error = CYCLE;
                 }
             return;
@@ -497,6 +511,7 @@ u8 set(struct Ref r, const char *text) {
     c->state = DONE;
     c->error = NONE;
     c->value = 0;
+    c->changed = 1;
     if (*text == '=') c->kind = FORMULA;
     else {
         at = text;
@@ -698,7 +713,7 @@ void enter(char *text, char first) {
     if (!edit("", text, first)) return;
     if (!set(cursor, text)) say("NO ROOM LEFT.");
     recalculate();
-    draw();
+    draw_changed();
 }
 
 void copy(void) {
@@ -848,7 +863,7 @@ void main() {
         case KEY_CLEAR:
             erase(cursor);
             recalculate();
-            draw();
+            draw_changed();
             help();
             continue;
         case KEY_TAB:

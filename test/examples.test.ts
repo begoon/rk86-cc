@@ -75,5 +75,17 @@ describe.skipIf(!hasCc)("tally does the same as on the host", () => {
         expect(contents("\tX" + go("A5") + "\tD" + go("E4"))).toBe("E4  =D4*100/D$8");
         expect(contents("\tX" + go("A4") + "\tD" + go("D8"))).toBe("D8  =SUM(#:D6)");
     });
+    test("an edit redraws every row that it changes", () => {
+        // going to the last row and back draws the whole screen again
+        const fresh = go("A60") + go("A1");
+        const edits: Record<string, string> = {
+            "a number that others use": "\tX" + go("B4") + "9\r",
+            "a formula that turns into an error": "\tX" + go("D9") + "=1/0\r",
+            "a cell emptied": "\tX" + go("C5") + "\x1f",
+            "a circle closed": go("B1") + "=B5\r" + go("B5") + "=B9\r" + go("B9") + "=B1\r",
+            "a circle opened": go("B1") + "=B5\r" + go("B5") + "=B9\r" + go("B9") + "=B1\r3\r",
+        };
+        for (const [name, keys] of Object.entries(edits)) expect([name, ...last(keys + "\x0c")]).toEqual([name, ...last(keys + fresh)]);
+    });
     test("a sheet comes back from the tape", () => expect(last("\tX\tS \tN\tL")).toEqual(last("\tX").with(1, "LOADED.")));
 });
