@@ -54,6 +54,7 @@ describe.skipIf(!hasCc)("tally does the same as on the host", () => {
         expect(rows[8]).toBe(" 9  ALL                              141.50     99.98");
         expect(contents("\tX" + go("E7"))).toBe("E7  =D7*100/D$9");
     });
+    test("both delete keys work while typing", () => expect(contents("AX\x08BY\x7fC\r")).toBe("A1  ABC"));
     test("arithmetic", () => {
         expect(shows("=1+2*3-(4-6)/4")).toBe("7.50");
         expect(shows("=-10/3")).toBe("-3.33");

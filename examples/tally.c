@@ -27,6 +27,7 @@ typedef int32_t money;
 #define ROOM 11500 // bytes for the cells; the rest is the stack's
 #define OVERHEAD 12
 #define LIMIT 999999999L
+#define RUBOUT 0x7F // the key next to KEY_LEFT
 #define MAX_NESTING TEXT_MAX // formulas within formulas, on the stack; one cell always fits
 
 enum Line { CONTENTS, ENTRY, HEADER, GRID, HELP = GRID + SHOWN_ROWS };
@@ -631,7 +632,8 @@ void save(void) {
     rk_tape_out('T');
     rk_tape_out('L');
     tape_sum = 0;
-    for (r.row = 0; r.row < ROWS; r.row++)
+    for (r.row = 0; r.row < used; r.row++) {
+        rk_tape_out(0); // no silence while empty rows go by
         for (r.col = 0; r.col < COLS; r.col++) {
             const struct Cell *c = sheet[r.row][r.col];
             if (!c) continue;
@@ -642,6 +644,7 @@ void save(void) {
             do tape_put(*p);
             while (*p++);
         }
+    }
     start_record(4);
     rk_tape_out(0xFF);
     rk_tape_out(tape_sum >> 8);
@@ -701,6 +704,7 @@ u8 edit(const char *prompt, char *text, char first) {
             say("");
             return key == KEY_ENTER;
         case KEY_LEFT:
+        case RUBOUT:
             if (n) text[--n] = 0;
             break;
         default:
