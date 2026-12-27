@@ -85,6 +85,9 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 - Added: designators such as `.pos.x` and `[1].y`, `__func__`, `_Noreturn`, `int a[static 3]`, `, ##__VA_ARGS__`, `limits.h`, `assert.h`, `strncat`, `strspn`, `strcspn`, `strpbrk`, `strtok`, `bsearch`, `labs`.
 - Left out until a real program needs them: bit-fields, `_Generic`, `typeof`, `setjmp`, `div`, case ranges.
 
+## 15. Release 0.4.2 (done)
+- What landed since 0.4.1: the initializer fixes and the additions of step 14.
+
 ## Not planned
 - `long long`, `float`, and other machines: large, and of little use on the RK86.
 
