@@ -73,6 +73,9 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 - `strings` 152697 → 96237 T-states and 28 bytes smaller. Lantern 7537 → 7462 bytes, the demo 0.4% faster; Tally 12660 → 12592 bytes.
 - Register allocation still tries only B, C and BC; HL and DE keep a variable through a loop when the code happens to leave it there.
 
+## 13. Release 0.4.1 (done)
+- What landed since 0.4.0: struct results straight to their destination, values kept around loops. No change to the language.
+
 ## Not planned
 - `long long`, `float`, and other machines: large, and of little use on the RK86.
 

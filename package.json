@@ -1,6 +1,6 @@
 {
   "name": "rk86-cc",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Optimizing C compiler for the Radio-86RK (Intel 8080 / KR580VM80A)",
   "license": "MIT",
   "author": "Alexander Demin",
