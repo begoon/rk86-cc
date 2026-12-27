@@ -680,9 +680,216 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
         both(call(a, (x) => x.rk), call(b, (x) => x.host));
     }
     both("  initializers(33, 1234);");
+    both("  control();");
     both("}");
     initializers();
-    return { rk: "void initializers(char v, int w);\n" + rk, host: "void initializers(unsigned char v, short w);\n" + host };
+    control();
+    return { rk: "void initializers(char v, int w); void control(void);\n" + rk, host: "void initializers(unsigned char v, short w); void control(void);\n" + host };
+
+    // Jumps of every kind (switch with cases inside loops, goto into and out of
+    // blocks, break, continue), pointers to rows, to pointers and to functions,
+    // and static locals. Every way back burns fuel, so all of it ends.
+    function control() {
+        const small = types.filter((t) => !isLong(t));
+        const M = pick(types);
+        const params: [T, T] = [pick(small), pick(small)];
+        const R = pick(types);
+        const signature = (h: boolean) => params.map((t) => (h ? H[t] : t)).join(", ");
+        const val = (t: T, e: E) => `(${H[t]})${e.host}`;
+        const type = (t: T): [string, string] => [t, H[t]];
+        const same = (f: (m: string, r: string, sig: string, c: string) => string) => both(f(M, R, signature(false), "char"), f(H[M], H[R], signature(true), "u8"));
+        structs = [];
+        ptrs = [];
+        both("#define BURN (fuel ? fuel-- : 0)");
+        same((m) => `${m} mat[3][4] = { { 1, 2, 3 }, { 100, 90, 80, 70 }, { 5 } };`);
+        for (let n = 0; n < 3; n++) {
+            both(`${R} o${n}(${params.map((t, k) => `${t} ${"ab"[k]}`).join(", ")}) {`, `${H[R]} o${n}(${params.map((t, k) => `${H[t]} ${"ab"[k]}`).join(", ")}) {`);
+            scope = [{ name: "a", t: params[0] }, { name: "b", t: params[1] }];
+            const e = expr(2);
+            both(`  return ${e.rk}; }`, `  return ${val(R, e)}; }`);
+        }
+        same((_, r, sig, c) => `struct Op { ${c} tag; ${r} (*f)(${sig}); struct Op *next; };`);
+        both("extern struct Op ops[3];");
+        both("struct Op ops[3] = { { 1, o0, &ops[1] }, { 200, o1, ops + 2 }, { 7, &o2, ops } };");
+        same((_, r, sig) => `${r} (*tab[4])(${sig}) = { o2, o0, o1, o0 };`);
+        same((_, r, sig, c) => `${r} (*choose(${c} k))(${sig}) { return k & 4 ? ops[k & 1].f : tab[k & 3]; }`);
+        // c0 and c1 call themselves and each other, by name or through a table
+        same((_, r, sig) => `${r} c0(${sig}); ${r} c1(${sig}); struct Op self[2] = { { 0, c0 }, { 1, c1, self } };`);
+        const again = (n: number) => pick([`c${n}`, `c${1 - n}`, `self[${n}].f`, `self[calls & 1].f`, `(*self[1].next[${n}].f)`]);
+        const call = (): E => {
+            const [x, y] = [expr(1), expr(0)];
+            const i = expr(0);
+            const pre = pick([
+                () => [`ops[${i.rk} & 1].f`, `ops[${i.host} & 1].f`], () => ["op->f", "op->f"], () => ["(*op->next->f)", "(*op->next->f)"], () => ["own.f", "own.f"],
+                () => [`(*tab[${i.rk} & 3])`, `(*tab[${i.host} & 3])`], () => [`choose(${i.rk})`, `choose((u8)${i.host})`], () => ["fp", "fp"],
+            ])();
+            return load(`${pre[0]}(${x.rk}, ${y.rk})`, R, `${pre[1]}(${val(params[0], x)}, ${val(params[1], y)})`);
+        };
+        const value = (): E => {
+            const k = rnd(8);
+            if (k === 0) return call();
+            if (k === 1) {
+                const [i, j] = [expr(1), expr(1)];
+                const f = pick([(a: string, b: string) => `mat[(${a} & 1) + 1][${b} & 3]`, (a: string, b: string) => `*(*(row + (${a} & 1)) + (${b} & 3))`, (a: string, b: string) => `parr[${a} & 3][${b} & 1]`, (a: string, b: string) => `(*(parr + (${a} & 3)))[${b} & 1]`]);
+                return load(`(${f(i.rk, j.rk)})`, M, `(${f(i.host, j.host)})`);
+            }
+            if (k === 2) return load(pick(["(int)(row - mat)", "(int)(op - ops)", "(op->f == ops[1].f)", "(fp != tab[1])", "(*pp == p0)", "(pp == &p1)"]), "int");
+            return expr(1 + rnd(2));
+        };
+        const test = () => {
+            // most random comparisons are nearly always false or nearly always true
+            if (rnd(3) === 0) return cond(1);
+            const e = value();
+            if (rnd(4) === 0) return { rk: `(${e.rk})`, host: `(${e.host})` };
+            const [bit, by] = [1 << rnd(3), pick(["fuel", "calls", "x", "st"])];
+            const zero = rnd(2) ? " == 0" : "";
+            return { rk: `(((${e.rk} ^ ${by}) & ${bit})${zero})`, host: `(((${e.host} ^ ${by}) & ${bit})${zero})` };
+        };
+        let labels: string[] = []; // of this function
+        let placed = 0;
+        type Cases = { left: string[]; tail: boolean } | undefined;
+        interface Place { loop: boolean; brk: boolean; jumps: boolean; cases: Cases }
+        const line = (d: number, a: string, b = a) => both("  ".repeat(4 - d) + a, "  ".repeat(4 - d) + b);
+        const mark = (d: number, at: Place) => {
+            if (at.jumps && placed < labels.length && rnd(3) === 0) line(d, `${labels[placed++]}: ;`);
+            while (at.cases?.left.length && rnd(3) === 0) line(d, at.cases.left.pop()!);
+        };
+        const body = (d: number, at: Place, n = 1 + rnd(3)) => {
+            for (let k = 0; k < n; k++) {
+                mark(d, at);
+                statement(d, at);
+            }
+        };
+        const statement = (d: number, at: Place): void => {
+            const k = d <= 0 ? rnd(6) : rnd(15);
+            if (k < 3) {
+                const v = pick(scope.filter((x) => !x.ro));
+                const e = value();
+                const form = rnd(5);
+                if (form === 0) return line(d, pick([`${v.name}++;`, `--${v.name};`]));
+                if (form === 1) {
+                    const op = pick(["+", "-", "^", "*"]);
+                    const t = arith(v, e);
+                    return line(d, `${v.name} ${op}= ${e.rk};`, `${v.name} = (${H[v.t]})((u32)(${C[t]})${v.name} ${op} (u32)(${C[t]})${e.host});`);
+                }
+                return line(d, `${v.name} = ${e.rk};`, `${v.name} = ${val(v.t, e)};`);
+            }
+            if (k === 3) {
+                const e = expr(1);
+                const c = test();
+                const f = pick([
+                    (e: string) => `row = &mat[${e} & 1];`, (e: string) => `row = mat + (${e} & 1);`, (_: string, c: string) => `pp = ${c} ? &p0 : &p1;`, (e: string) => `*pp = mat[${e} & 1] + (${e} & 1);`,
+                    (e: string) => `p0 = parr[${e} & 3];`, () => "p1 = *row;", () => "p1 = &(*row)[2];", (e: string) => `parr[${e} & 3] = *pp;`, () => "{ u8 *swap = (u8 *)p0; p0 = p1; p1 = (void *)swap; }",
+                    () => "op = op->next;", (e: string) => `op = &ops[${e} & 1];`, () => "own = *op;", (e: string) => `own.f = tab[${e} & 3];`, () => "own.next = op->next->next;", (e: string) => `fp = choose(${e});`, () => "fp = op->next->f;", (_: string, c: string) => `fp = ${c} ? o1 : own.f;`,
+                ]);
+                return line(d, f(e.rk, c.rk).replaceAll("u8", "char"), f(e.host, c.host).replace("choose(", "choose((u8)"));
+            }
+            if (k === 4) {
+                const c = test();
+                const to = pick(labels);
+                return line(d, `if (${c.rk} && BURN) goto ${to};`, `if (${c.host} && BURN) goto ${to};`);
+            }
+            if (k === 5) {
+                const c = test();
+                const way = at.loop && rnd(2) ? "continue" : at.brk ? "break" : "";
+                if (way) return rnd(12) ? line(d, `if (${c.rk}) ${way};`, `if (${c.host}) ${way};`) : line(d, `${way};`);
+                const e = value();
+                return line(d, `if (${c.rk} && calls % 5 == 4) return ${e.rk};`, `if (${c.host} && calls % 5 == 4) return ${val(R, e)};`);
+            }
+            if (k < 8) {
+                const c = test();
+                line(d, `if (${c.rk}) {`, `if (${c.host}) {`);
+                body(d - 1, at);
+                if (rnd(2)) {
+                    line(d, "} else {");
+                    body(d - 1, at);
+                }
+                return line(d, "}");
+            }
+            if (k < 11) {
+                const c = test();
+                const inner = { ...at, loop: true, brk: true };
+                const [open, close] = pick([["while (BURN && #) {", "}"], ["do {", "} while (BURN && #);"], ["for (; fuel && #; BURN) {", "}"], ["for (;;) { if (!BURN) break;", "}"]]);
+                line(d, open.replace("#", () => c.rk), open.replace("#", () => c.host));
+                body(d - 1, inner);
+                return line(d, close.replace("#", () => c.rk), close.replace("#", () => c.host));
+            }
+            if (k === 11) {
+                // variables of the block, one of them over the function's x; the other
+                // needs a name of its own: in "int v = v" the second v is the new one
+                const [t, u] = [pick(types), pick(types)];
+                const e = value();
+                const name = `in${d}`;
+                line(d, `{ ${t} ${name} = ${e.rk}; ${u} x = ${name};`, `{ ${H[t]} ${name} = ${val(t, e)}; ${H[u]} x = (${H[u]})${name};`);
+                const outer = scope;
+                scope = [...scope.filter((v) => v.name !== "x"), { name, t }, { name: "x", t: u }];
+                body(d - 1, { ...at, jumps: false, cases: undefined });
+                scope = outer;
+                return line(d, "}");
+            }
+            const e = value();
+            const sort = isLong(e.t) ? pick(["whole", "low"]) : pick(["whole", "low", "low", "byte", "signed"]);
+            const [a, b] = { whole: [e.rk, e.host], low: [`${e.rk} & 7`, `${e.host} & 7`], byte: [`(char)${e.rk}`, `(u8)${e.host}`], signed: [`(signed char)${e.rk}`, `(i8)${e.host}`] }[sort]!;
+            const from = sort === "low" ? [0, 1, 2, 3, 4, 5, 6, 7] : sort === "byte" ? [0, 1, 2, 3, 10, 100, 127, 128, 200, 255] : sort === "signed" ? [-128, -100, -3, -2, -1, 0, 1, 2, 3, 127]
+                : e.t === "unsigned" || e.t === "unsigned long" ? [0, 1, 2, 3, 4, 255, 256, 1000, 32767] : [-32767, -300, -2, -1, 0, 1, 2, 3, 100, 255, 256, 1000];
+            if (sort === "whole" && isLong(e.t)) from.push(65536, 65537, 70000);
+            const count = 1 + rnd(from.length);
+            const start = rnd(from.length - count + 1);
+            const chosen = rnd(2) ? from.slice(start, start + count) : from.filter(() => rnd(2));
+            const list = chosen.map((c) => `case ${c}:`);
+            if (rnd(3)) list.push("default:");
+            for (let i = list.length - 1; i > 0; i--) if (rnd(2)) {
+                const j = rnd(i + 1);
+                [list[i], list[j]] = [list[j], list[i]];
+            }
+            const inner: Place = { ...at, brk: true, cases: { left: list, tail: true } };
+            line(d, `switch (${a}) {`, `switch (${b}) {`);
+            const parts = 1 + rnd(5);
+            for (let i = 0; i < parts; i++) {
+                if (list.length) line(d, list.pop()!);
+                body(d - 1, inner, 1 + rnd(2));
+                if (rnd(2)) line(d - 1, "break;");
+            }
+            while (list.length) line(d, list.pop()!);
+            line(d, "  ;");
+            line(d, "}");
+        };
+        for (let n = 0; n < 2; n++) {
+            const [x, y, s, t] = [pick(types), pick(types), pick(types), pick(types)].map(type);
+            both(`${R} c${n}(${params[0]} a, ${params[1]} b) {`, `${H[R]} c${n}(${H[params[0]]} a, ${H[params[1]]} b) {`);
+            const locals = (h: 0 | 1) => {
+                const m = h ? H[M] : M;
+                const r = h ? H[R] : R;
+                const c = h ? "u8" : "char";
+                return `  static ${s[h]} st = ${n + 3}; static ${t[h]} sv[2][2] = { { 1 }, { 2, 3 } }; static ${c} calls; static struct Op *last = ops;
+  ${x[h]} x = a; ${y[h]} y = b; ${c} fuel = 12; ${m} (*row)[4] = mat + 1; ${m} *p0 = mat[1], *p1 = &mat[2][1], **pp = &p0; ${m} *parr[4] = { mat[0], mat[1] + 1, *mat + 2, mat[2] };
+  struct Op own = ops[1], *op = last; ${r} (*fp)(${signature(!!h)}) = tab[calls & 3];`;
+            };
+            both(locals(0), locals(1));
+            both("  calls++;");
+            scope = [
+                { name: "a", t: params[0] }, { name: "b", t: params[1] }, { name: "x", t: x[0] as T }, { name: "y", t: y[0] as T }, { name: "x", t: x[0] as T }, { name: "y", t: y[0] as T },
+                { name: "st", t: s[0] as T }, { name: "sv[1][0]", t: t[0] as T }, { name: "sv[0][1]", t: t[0] as T }, { name: "(*row)[1]", t: M }, { name: "row[1][2]", t: M }, { name: "(**pp)", t: M }, { name: "(*pp)[1]", t: M }, { name: "(*parr[2])", t: M },
+                { name: "p1[0]", t: M }, { name: "op->tag", t: "char" }, { name: "own.tag", t: "char" }, { name: "op->next->next->tag", t: "char" }, { name: "calls", t: "char", ro: true },
+            ];
+            labels = [0, 1, 2].map((k) => `at${k}`);
+            placed = 0;
+            const top: Place = { loop: false, brk: false, jumps: true, cases: undefined };
+            body(3, top, 4 + rnd(3));
+            const me = again(n);
+            if (rnd(3)) line(3, `if (calls < 6) { ${x[0]} r = ${me}(y, x); x = r; }`, `if (calls < 6) { ${x[1]} r = (${x[1]})${me}((${H[params[0]]})y, (${H[params[1]]})x); x = r; }`);
+            while (placed < labels.length) line(3, `${labels[placed++]}: ;`);
+            both("  last = op;");
+            for (const v of scope) both(`  ${print(v.t)}(${v.name});`);
+            const e = value();
+            both(`  return ${e.rk};`, `  return ${val(R, e)};`);
+            both("}");
+        }
+        both("void control(void) { char i, j;", "void control(void) { u8 i, j;");
+        both(`  for (i = 0; i < 9; i++) { ${print(R)}(c0(i * 29, i)); ${print(R)}(c1(7 - i, i * 99)); }`);
+        both(`  for (i = 0; i < 3; i++) for (j = 0; j < 4; j++) ${print(M)}(mat[i][j]);`);
+        both("}");
+    }
 
     // Random struct types, with unnamed members and unions, and initializers
     // for them: nested braces or none, designators in any order, values set twice.

@@ -88,6 +88,12 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 ## 15. Release 0.4.2 (done)
 - What landed since 0.4.1: the initializer fixes and the additions of step 14.
 
+## 16. The fuzzer on control flow and pointers
+- Two more random functions in every program: `switch` with cases inside loops and blocks, `goto` into and out of them, `break` and `continue`, pointers to rows, to pointers and to functions, functions called through struct members and tables, recursion through them, `static` locals.
+- Six mistakes put into copies of the compiler on purpose (jump tables, values at labels, recursion through pointers, static locals) were all noticed within 60 programs.
+- About 3,800 programs: no bug in the compiler. The one difference came from the generator, which wrote `int v = v`; 400 programs made after the fix are clean under clang's memory, address and undefined-behaviour sanitizers. gcc's do not notice an unset variable.
+- A program takes about 2.5 times as long to compile and compare as before.
+
 ## Not planned
 - `long long`, `float`, and other machines: large, and of little use on the RK86.
 
