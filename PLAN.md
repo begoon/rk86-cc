@@ -57,7 +57,10 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 - Weak code it showed (both done; Tally 12490 → 12323 bytes, Lantern 7567 → 7537):
   - an `enum` took two bytes, so every test of one was a 16-bit comparison; it takes one when its constants fit;
   - a local that never changes, as in `for (p = t; p < end; p++)` with `end = t + N`, stayed in memory; it is a constant now.
-- Left: the rk86.ru catalog.
+- It is in the rk86.ru catalog (tally.rk, under «Система и утилиты»). Left: loading a sheet from tape on a real machine.
+
+## 10. Release 0.4.0 (done)
+- What landed since 0.3.0: flexible array members, `ctype.h`, one-byte enums (`sizeof` of an enum can be 1), locals that hold one constant, Tally.
 
 ## Not planned
 - `long long`, `float`, and other machines: large, and of little use on the RK86.
