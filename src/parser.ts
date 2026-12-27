@@ -246,7 +246,9 @@ export class Parser {
                 const spec = this.specifiers();
                 do {
                     const add = (n: string, t: CType) => {
-                        if (t.k === "func" || t.k === "void" || (t.k === "arr" && t.n < 0) || (t.k === "struct" && !t.tag.fields)) this.fail(`field ${n} has an incomplete type`);
+                        // char text[]; may end a struct: it takes no space of its own
+                        const flexible = t.k === "arr" && t.n < 0 && !union && fields.length > 0 && this.is(";") && this.toks[this.p + 1].s === "}";
+                        if (t.k === "func" || t.k === "void" || (t.k === "arr" && t.n < 0 && !flexible) || (t.k === "struct" && !t.tag.fields)) this.fail(`field ${n} has an incomplete type`);
                         if (fields.some((f) => f.name === n)) this.fail(`duplicate field ${n}`);
                         fields.push({ name: n, t, off: union ? 0 : off });
                         off += sizeOf(t);
@@ -623,7 +625,11 @@ export class Parser {
                     if (!braced) return max;
                     this.fail("too many initializers");
                 }
-                if (fields) item(fields[n].t, off + fields[n].off);
+                if (fields) {
+                    const { t, off: at, name } = fields[n];
+                    if (t.k === "arr" && t.n < 0) this.fail(`${name} has no size of its own and cannot be initialized`);
+                    item(t, off + at);
+                }
                 else {
                     const of = (t as { of: CType }).of;
                     item(of, off + n * sizeOf(of));

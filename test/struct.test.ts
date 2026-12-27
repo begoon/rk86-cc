@@ -41,6 +41,18 @@ describe("structs by value", () => {
     test("a discarded result", () => expect(run("int n; struct P f(void) { n++; return make(n, n); }", 'f(); (void)f(); printf("%d", n);')).toBe("2"));
 });
 
+describe("a flexible array at the end", () => {
+    const S = "struct S { int n; char text[]; };";
+    test("takes no space and reaches past the struct", () =>
+        expect(output(`#include <stdlib.h>\n#include <string.h>\n${S}\nint main() { struct S *p = malloc(sizeof(struct S) + 6); p->n = 7; strcpy(p->text, "HELLO"); printf("%d %d %s %d", sizeof(struct S), p->n, p->text, p->text - (char *)p); return 0; }`)).toBe("2 7 HELLO 2"));
+    test("only there, and without an initializer", () => {
+        expect(() => build("struct S { char text[]; int n; }; int main() { return 0; }")).toThrow(/incomplete/);
+        expect(() => build("struct S { char text[]; }; int main() { return 0; }")).toThrow(/incomplete/);
+        expect(() => build("union U { int n; char text[]; }; int main() { return 0; }")).toThrow(/incomplete/);
+        expect(() => build(`${S} struct S s = { 1, "A" }; int main() { return 0; }`)).toThrow(/cannot be initialized/);
+    });
+});
+
 describe("code for structs by value", () => {
     test("a parameter that is only read is not copied", () => {
         const text = asm("int sum(struct P p) { return p.x + p.y; } void see(struct P p) { show(p); }", "struct P a = make(1, 2); printf(\"%d\", sum(a)); see(a);");

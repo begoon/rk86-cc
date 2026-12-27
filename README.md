@@ -72,7 +72,8 @@ the computer play.
 - `char` (unsigned), `signed char`, 16-bit `int` and `unsigned`, 32-bit `long`
   and `unsigned long`, `_Bool`, pointers, arrays, `struct`, `union`, `enum`, `typedef`, function pointers.
 - Structs and unions passed to and returned from functions by value.
-- Compound literals, `(struct P){ 1, 2 }`, and `_Static_assert`.
+- Compound literals, `(struct P){ 1, 2 }`, `_Static_assert`, and a flexible
+  array at the end of a struct, `char text[]`.
 - All C statements, all initializers, prototypes and K&R definitions, and a
   full preprocessor.
 - Functions with variable arguments (`stdarg.h`), `sprintf`, `snprintf`,
@@ -87,8 +88,8 @@ the computer play.
   Cyrillic on this machine, so use upper case or `--upper`.
 
 Headers: `rk86.h` (monitor, screen, keyboard, sound), `stdio.h`, `stdarg.h`,
-`stdlib.h`, `string.h`, `stdint.h`, `stddef.h`, `stdbool.h`. Functions that
-are not used take no space.
+`stdlib.h`, `string.h`, `ctype.h`, `stdint.h`, `stddef.h`, `stdbool.h`.
+Functions that are not used take no space.
 
 `malloc`, `calloc`, `realloc` and `free` take memory from the end of the
 program's variables up to 256 bytes below the stack pointer;

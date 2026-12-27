@@ -93,3 +93,12 @@ function hostOutput(counts: number[]): string {
     }
     return out;
 }
+
+test("ctype.h agrees with C on every ASCII character", () => {
+    const names = ["isdigit", "isupper", "islower", "isalpha", "isalnum", "isxdigit", "isspace", "isprint", "iscntrl", "isgraph", "ispunct"];
+    const is: Record<string, RegExp> = { isdigit: /[0-9]/, isupper: /[A-Z]/, islower: /[a-z]/, isalpha: /[A-Za-z]/, isalnum: /[A-Za-z0-9]/, isxdigit: /[0-9A-Fa-f]/, isspace: /[ \t-\r]/, isprint: /[ -~]/, iscntrl: /[\0-\x1f\x7f]/, isgraph: /[!-~]/, ispunct: /[!-\/:-@[-`{-~]/ };
+    const out = output(`#include <ctype.h>\nint main() { unsigned c; ${names.map((n) => `for (c = 0; c < 256; c++) putchar(${n}(c) ? '1' : '0');`).join(" ")} for (c = 32; c < 127; c++) { putchar(toupper(c)); putchar(tolower(c)); } return 0; }`);
+    const chars = Array.from({ length: 256 }, (_, c) => String.fromCharCode(c));
+    names.forEach((n, k) => expect(n + out.slice(k * 256, k * 256 + 256)).toBe(n + chars.map((c) => +is[n].test(c)).join("")));
+    expect(out.slice(names.length * 256)).toBe(chars.slice(32, 127).map((c) => c.toUpperCase() + c.toLowerCase()).join(""));
+});
