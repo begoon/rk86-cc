@@ -107,6 +107,9 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 - Larger steps, constant (`i += 3`) or not (`k += prime`): `examples/sieve.c` is 23% faster and 5 bytes bigger, the `sieve` kernel 15% and 5 bytes. An accepted rewrite is dropped again if the function is cheaper without it once all loops are done.
 - Left: `while` loops; a variable declared at the top of a function keeps its register even in loops that do not use it, which costs the `sieve` kernel its first loop.
 
+## 19. Release 0.5.0 (done)
+- What landed since 0.4.2: indexed loops walked with a pointer, with steps of any size; each register allocation is compiled only once. No change to the language.
+
 ## Not planned
 - `long long`, `float`, and other machines: large, and of little use on the RK86.
 
