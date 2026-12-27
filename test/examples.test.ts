@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,23 +11,69 @@ test("hello", () => expect(example("hello").out).toBe("\r\nHELLO, WORLD!\r\npriw
 test("sieve", () => expect(example("sieve").out).toBe("\r\n1899 PRIMES\r\n"));
 test("registers", () => expect(example("registers").out).toBe("\r\n50000 = 77 * 649 + 27\r\nSWAB 3412\r\n*\r\n"));
 
-// The computer plays Lantern; the host C compiler builds the same source with
-// test/host/rk86.h, and both must print the same, screen fingerprints included.
+// The host C compiler builds the same source with test/host/rk86.h, and both
+// must print the same for the same keys.
 const hasCc = Bun.spawnSync(["cc", "--version"], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
-test.skipIf(!hasCc)("lantern plays the same as on the host", () => {
-    const file = `${import.meta.dir}/../examples/lantern.c`;
-    const input = "DN"; // a demo, then no second game
-    const o = build(readFileSync(file, "utf8"), { defines: { DEMO_DELAY: "0" } });
-    const ours = run(o.code, o.start, input, 400_000_000).out;
-    const dir = mkdtempSync(join(tmpdir(), "rk86-cc-lantern-"));
-    try {
-        const binary = join(dir, "lantern");
-        const cc = Bun.spawnSync(["cc", "-funsigned-char", "-w", "-I", `${import.meta.dir}/host`, "-o", binary, file], { stderr: "pipe" });
-        expect(cc.stderr.toString()).toBe("");
-        const host = Bun.spawnSync([binary], { stdin: Buffer.from(input) }).stdout.toString("latin1");
+const dir = mkdtempSync(join(tmpdir(), "rk86-cc-examples-"));
+afterAll(() => rmSync(dir, { recursive: true }));
+function onBoth(name: string, defines: Record<string, string>): (input: string) => string {
+    const file = `${import.meta.dir}/../examples/${name}.c`;
+    const o = build(readFileSync(file, "utf8"), { defines });
+    const binary = join(dir, name);
+    const flags = Object.entries(defines).map(([k, v]) => `-D${k}=${v}`);
+    const cc = Bun.spawnSync(["cc", "-funsigned-char", "-w", ...flags, "-I", `${import.meta.dir}/host`, "-o", binary, file], { stderr: "pipe" });
+    expect(cc.stderr.toString()).toBe("");
+    return (input) => {
+        const ours = run(o.code, o.start, input, 400_000_000).out;
+        const host = Bun.spawnSync([binary], { stdin: Buffer.from(input, "latin1") }).stdout.toString("latin1");
         expect(ours).toBe(host);
-        expect(ours).toMatch(/SCREEN [0-9A-F]{4} TURN \d+\r\n[^]*LEVEL [2-9]/); // got past level 1
-    } finally {
-        rmSync(dir, { recursive: true });
-    }
+        return ours;
+    };
+}
+
+// The computer plays: a demo, then no second game; with screen fingerprints.
+test.skipIf(!hasCc)("lantern plays the same as on the host", () => {
+    expect(onBoth("lantern", { DEMO_DELAY: "0" })("DN")).toMatch(/SCREEN [0-9A-F]{4} TURN \d+\r\n[^]*LEVEL [2-9]/); // got past level 1
+});
+
+// TRACE prints the whole screen after every command.
+describe.skipIf(!hasCc)("tally does the same as on the host", () => {
+    let tally: (input: string) => string;
+    beforeAll(() => void (tally = onBoth("tally", { TRACE: "1" })));
+    const go = (ref: string) => `\tG${ref}\r`;
+    // the last screen as lines
+    const last = (keys: string) => tally(keys + "\tQ").match(/(?:[^\n]{64}\|\r\n){25}/g)!.at(-1)!.split("|\r\n").map((x) => x.trimEnd());
+    const contents = (keys: string) => last(keys)[0];
+    // what B1 shows with these formulas in B1, B2...
+    const shows = (...cells: string[]) => last(cells.map((c, n) => go(`B${n + 1}`) + c + "\r").join("") + go("A20"))[3].slice(13).trim();
+
+    test("the example: copied formulas, sums, a share of a fixed cell", () => {
+        const rows = last("\tX").slice(3);
+        expect(rows[3]).toBe(" 4  TRAIN             2     18.60     37.20     26.28");
+        expect(rows[6]).toBe(" 7  ICE CREAM        12      0.40      4.80      3.39");
+        expect(rows[8]).toBe(" 9  ALL                              141.50     99.98");
+        expect(contents("\tX" + go("E7"))).toBe("E7  =D7*100/D$9");
+    });
+    test("arithmetic", () => {
+        expect(shows("=1+2*3-(4-6)/4")).toBe("7.50");
+        expect(shows("=-10/3")).toBe("-3.33");
+        expect(shows("=1234.56*78.9")).toBe("97406.78");
+        expect(shows("=9999999/0.01")).toBe("#TOO BIG");
+        expect(shows("=IF(B2=0,0,1/B2)")).toBe("0");
+        expect(shows("=1/B2")).toBe("#DIV/0");
+        expect(shows("=MAX(B2:B4)-MIN(B2:B4)+COUNT(B2:B4)", "4", "-2.5", "7.25")).toBe("12.75");
+        expect(shows("=AVG(B2:B4)+ABS(B3)+INT(B4)", "4", "-2.5", "7.25")).toBe("12.41");
+        expect(shows("=1+")).toBe("#SYNTAX");
+    });
+    test("a circle is found, and a long chain is not one", () => {
+        expect(shows("=B2", "=B3+1", "=B1")).toBe("#CYCLE");
+        const chain = Array.from({ length: 59 }, (_, k) => `=B${k + 2}+1\r`).join("");
+        expect(last(go("B1") + chain.replaceAll("\r", "\r\x1a") + "5\r" + "\x0c")[3].slice(14).trim()).toBe("64");
+    });
+    test("inserting and deleting rows move the references", () => {
+        expect(contents("\tX" + go("A5") + "\tI" + go("D10"))).toBe("D10 =SUM(D4:D8)");
+        expect(contents("\tX" + go("A5") + "\tD" + go("E4"))).toBe("E4  =D4*100/D$8");
+        expect(contents("\tX" + go("A4") + "\tD" + go("D8"))).toBe("D8  =SUM(#:D6)");
+    });
+    test("a sheet comes back from the tape", () => expect(last("\tX\tS \tN\tL")).toEqual(last("\tX").with(1, "LOADED.")));
 });

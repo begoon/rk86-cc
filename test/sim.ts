@@ -167,6 +167,7 @@ export class Cpu {
     }
 }
 
+// The tape starts empty; what a program writes it can read back.
 export function run(code: Uint8Array, start = 0, input = "", limit = 60_000_000): Run {
     const cpu = new Cpu();
     cpu.m.fill(0xa5); // uninitialized memory holds garbage
@@ -177,6 +178,7 @@ export function run(code: Uint8Array, start = 0, input = "", limit = 60_000_000)
     let out = "";
     const keys = [...input];
     const marks: number[] = [];
+    const tape: number[] = [];
     let junk = 0x37;
     const trash = (regs: string) => {
         for (const x of regs) cpu.r["bcdehl-a".indexOf(x)] = junk = (junk * 5 + 1) & 255;
@@ -195,6 +197,16 @@ export function run(code: Uint8Array, start = 0, input = "", limit = 60_000_000)
                     r[7] = k.charCodeAt(0);
                     break;
                 }
+                case 0xf806: {
+                    if (r[7] === 0xff) while (tape.length && tape.shift() !== 0xe6);
+                    const byte = tape.shift();
+                    if (byte === undefined) throw new Error("the tape has run out");
+                    trash("");
+                    r[7] = byte;
+                    break;
+                }
+                case 0xf80c: tape.push(r[1]); trash(""); break;
+                case 0xf82d: trash("a"); break;
                 case 0xf809: marks.push(cpu.ticks); out += String.fromCharCode(r[1]); trash(""); break;
                 case 0xf812: trash(""); r[7] = keys.length ? 255 : 0; break;
                 case 0xf815: out += r[7].toString(16).toUpperCase().padStart(2, "0"); trash("ac"); break;

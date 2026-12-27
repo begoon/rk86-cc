@@ -20,12 +20,13 @@ import lantern from "../examples/lantern.c" with { type: "text" };
 import registers from "../examples/registers.c" with { type: "text" };
 import sieve from "../examples/sieve.c" with { type: "text" };
 import snake from "../examples/snake.c" with { type: "text" };
+import tally from "../examples/tally.c" with { type: "text" };
 
 const headers: Record<string, string> = {
     "ctype.h": ctypeH, "rk86.h": rk86H, "stdarg.h": stdargH, "stdbool.h": stdboolH, "stddef.h": stddefH,
     "stdint.h": stdintH, "stdio.h": stdioH, "stdlib.h": stdlibH, "string.h": stringH,
 };
-const examples: Record<string, string> = { hello, snake, lantern, sieve, registers };
+const examples: Record<string, string> = { hello, snake, lantern, tally, sieve, registers };
 
 // Only the library is reachable: the program is one file.
 const reader: SourceReader = {

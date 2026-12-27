@@ -50,7 +50,14 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 - Measure first: on the 8080 a fixed address is cheaper than a pointer, so this may only pay for large structs or few field accesses.
 
 ## 9. A second real program
-- Another complete program, a utility or a game, to find gaps the way Lantern did; then add it to the examples and to the rk86.ru catalog.
+- Tally, a spreadsheet: `examples/tally.c` (done). `test/examples.test.ts` compares it with the host build, screen by screen. What it uncovered:
+  - a flexible array at the end of a struct, `char text[]`, was refused (fixed);
+  - there was no `ctype.h` (added);
+  - no wrong code: 600 random sessions of 25 commands, matched the host.
+- Weak code it shows, to improve:
+  - an `enum` takes two bytes, so every test of one is a 16-bit comparison;
+  - a pointer that never changes, as in `for (p = t; p < end; p++)` with `end = t + N`, stays in memory instead of becoming a constant.
+- Left: the rk86.ru catalog.
 
 ## Not planned
 - `long long`, `float`, and other machines: large, and of little use on the RK86.

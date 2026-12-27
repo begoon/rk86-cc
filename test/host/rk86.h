@@ -40,6 +40,21 @@ static char rk_getc(void) {
 }
 static char rk_kbhit(void) { return 0xFF; } // like the simulator while input is left
 
+// The tape starts empty; what a program writes it can read back.
+static unsigned char tape[65536];
+static unsigned tape_end, tape_at;
+static void rk_tape_out(char c) { tape[tape_end++ % sizeof tape] = c; }
+static char rk_tape_in(char sync) {
+    if (sync == 0xFF)
+        while (tape_at < tape_end && tape[tape_at++] != 0xE6);
+    if (tape_at == tape_end) {
+        fputs("the tape has run out\n", stderr);
+        exit(2);
+    }
+    return tape[tape_at++];
+}
+static void rk_video_init(void) {}
+
 #define clrscr() rk_putc(0x1F)
 #define beep() rk_putc(7)
 

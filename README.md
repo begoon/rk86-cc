@@ -65,7 +65,8 @@ bun bin/rk86-cc.ts examples/hello.c -o hello.rk
 In the source tree, `just run examples/snake.c` compiles and runs an example.
 `examples/lantern.c` is a complete game of about 500 lines: a dark maze with
 keys, an exit, a lamp that burns down and monsters; D on its title screen lets
-the computer play.
+the computer play. `examples/tally.c` is a spreadsheet of about 850 lines, with
+formulas, copying that adjusts references, and saving to tape.
 
 ## The language
 
