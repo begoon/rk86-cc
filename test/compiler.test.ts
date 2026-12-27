@@ -398,6 +398,18 @@ describe("indexed loops walked with a pointer", () => {
         expect(shown("int i, n = limit - 10; for (i = 0; i < n; i++) a[i] = 1;")).toBe("0 0 0 0 0 0 0 0 0 0 0 0");
         expect(shown("u16 i; for (i = 0; i < 300; i++) w[i] = i; for (i = 0; i < 12; i++) a[i] = w[299 - i] - 200;")).toBe("99 98 97 96 95 94 93 92 91 90 89 88");
     });
+    test("larger steps", () => {
+        expect(loopOf("unsigned char i; for (i = 0; i < 90; i += 3) a[i] = 7;").match(/dad/g)).toBeNull();
+        // only the pointer moves: one addition in the loop
+        const text = loopOf("unsigned k, d = n + 3; for (k = d; k < 90; k += d) a[k] = 0;");
+        expect(text.slice(text.search(/\n(l_\d+):(?=(?:(?!\nl_)[^])*j\w+ +\1)/)).match(/dad/g)).toHaveLength(1);
+        expect(shown("u8 i; for (i = 1; i < 12; i += 3) a[i] = i;")).toBe("0 1 0 0 4 0 0 7 0 0 10 0");
+        expect(shown("u8 i, d = limit - 3; for (i = 0; i < 12; i += d) a[i] = 1;")).toBe("1 0 0 0 0 1 0 0 0 0 1 0");
+        expect(shown("int k, d = limit - 5; for (k = d - 6; k < 9; k += d) a[k + 3] = 1;")).toBe("1 0 0 1 0 0 1 0 0 1 0 0");
+        expect(shown("int i; for (i = 11; i >= 0; i -= 4) a[i] = i;")).toBe("0 0 0 3 0 0 0 7 0 0 0 11");
+    });
+    test("a step that goes past the end of memory", () =>
+        expect(shown("u16 k, d = (limit & 8) + 65392; for (k = 200; k < 300; k += d) big[k] = 5; a[0] = big[200]; a[1] = big[64]; a[2] = big[63];")).toBe("5 5 0 0 0 0 0 0 0 0 0 0"));
     test("a counter that is used afterwards keeps its value", () => {
         expect(shown("u8 i; for (i = 0; i < limit; i++) a[i] = 1; a[11] = i;")).toBe("1 1 1 1 1 1 1 1 0 0 0 8");
         expect(shown("u8 i, k; for (k = 0; k < 2; k++) { if (k) a[10] = i; for (i = 0; i < 3; i++) a[i]++; }")).toBe("2 2 2 0 0 0 0 0 0 0 3 0");

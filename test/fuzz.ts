@@ -902,7 +902,7 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
         const [A, B, C2] = [pick(types), pick(types), pick(types)];
         const small = types.filter((t) => !isLong(t));
         const F = pick(small);
-        line(`@${A}@ la0[40]; @${B}@ la1[40]; @${C2}@ grid[12][14]; struct L { @char@ p; @${F}@ q; @${A}@ r; } ls[40]; @char@ wide_[300];`);
+        line(`@${A}@ la0[40]; @${B}@ la1[40]; @${C2}@ grid[12][14]; struct L { @char@ p; @${F}@ q; @${A}@ r; } ls[40]; @char@ wide_[300], c_;`);
         line(`@${B}@ *lp = la1; @char@ limit = 7, *to_limit = &limit; @${B}@ **to_lp = &lp; @unsigned@ mixed;`);
         line(`void nudge(@char@ k) { if (k & 1) lp = la1 + (k & 7); else if (limit > 3) limit--; }`);
         line(`@${A}@ peek(@char@ k) { return la0[k & 31]; }`);
@@ -936,7 +936,7 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
         const count = 3;
         for (let f = 0; f < count; f++) {
             line(`void loop${f}(@${A}@ *param, @char@ base, @${pick(["char", "int", "unsigned"])}@ n) {`);
-            line(`  @int@ own[16]; @char@ t; @${pick(["char", "int", "unsigned"])}@ i, j = 0; @${pick(["char", "signed char", "int", "unsigned"])}@ k;`);
+            line(`  @int@ own[16]; @char@ t; @${pick(["char", "int", "unsigned"])}@ i, j = 0; @${pick(["char", "signed char", "int", "unsigned"])}@ k; @${pick(["char", "int", "unsigned"])}@ hop = 1 + (${pick(["base", "n"])} & 3);`);
             line("  for (t = 0; t < 16; t++) own[t] = t * 5;");
             const body = (ind: string, vars: string[], changeable: string | undefined, d: number) => {
                 const n = 1 + rnd(3);
@@ -976,7 +976,8 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
                 const [head, change] = pick([
                     [`${v} = 0; ${v} < ${lim}; ${v}++`, `${v}++`], [`${v} = 0; ${v} < ${lim}; ${v}++`, `${v}++`], [`${v} = ${rnd(3)}; ${v} < ${lim}; ++${v}`, `${v}++`],
                     [`${v} = 0; ${v} != ${top}; ${v}++`, ""], [`${v} = ${rnd(2)}; ${v} <= ${top}; ${v}++`, `${v}++`], [`${v} = ${top}; ${v} > 0; ${v}--`, ""], [`${v} = ${top}; ${v} != 0; ${v}--`, ""],
-                    [`${v} = ${top}; ${v}; --${v}`, ""], [`${v} = 0; ${v} < ${lim} && mixed != 77; ${v}++`, `${v}++`], [`${v} = 1; ${v} < 10; ${v} += 2`, ""], [`${v} = 0, t = 9; ${v} < ${top}; ${v}++, t--`, ""],
+                    [`${v} = ${top}; ${v}; --${v}`, ""], [`${v} = 0; ${v} < ${lim} && mixed != 77; ${v}++`, `${v}++`], [`${v} = 1; ${v} < 10; ${v} += 2`, ""], [`${v} = ${rnd(3)}; ${v} < ${lim}; ${v} += ${1 + rnd(4)}`, `${v}++`], [`${v} = ${rnd(3)}; ${v} < ${lim}; ${v} += hop`, `${v}++`],
+                    [`${v} = base; ${v} < ${lim}; ${v} += hop`, ""], [`${v} = base; ${v} < ${lim}; ${v}++`, `${v}++`], [`${v} = hop; ${v} < ${top}; ${v} = ${v} + hop + 1`, ""], [`${v} = ${top}; ${v} > 1; ${v} -= 2`, ""], [`${v} = 0, t = 9; ${v} < ${top}; ${v}++, t--`, ""],
                 ]);
                 line(`${ind}for (${head.includes(", t") ? "" : own}${head}) {`);
                 body(ind + "  ", [...vars, v].slice(-2), change || undefined, d);
@@ -989,6 +990,13 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
                 "  { @char@ b; for (b = 200; b < 255; b++) wide_[b + 40] = b; mixed += wide_[260] + b; }",
                 "  { @unsigned@ b; for (b = 0; b < 300; b++) wide_[b] = wide_[299 - b] + 1; mixed += wide_[7]; }",
                 "  { @char@ b = 0; do wide_[b]++; while (++b); mixed += wide_[255] + wide_[0]; }",
+                "  { @unsigned@ b, far = (base & 3) + 65400; for (b = 200; b < 300; b += far) wide_[b]++; mixed += wide_[64 + (base & 3)]; }",
+                "  { @unsigned@ b, far = (base + 1) * 9; for (b = far; b < 300; b += far) wide_[b] += 3; mixed += b; }",
+                "  { @int@ b, far = base + n + 2; for (b = far - 1; b <= 290; b += far) wide_[b + 1]--; }",
+                "  { @char@ b, c = 0; for (b = 0; b < 254 && ++c < 100; b += 4) wide_[b + 1]++; mixed += b; }",
+                "  { @char@ b, c = 0; for (b = 0; b < 250; b += hop) { wide_[b]++; if (++c > 200) break; } }",
+                "  { @int@ b; for (b = -6; b < 6; b += 3) mixed = (@unsigned@)(mixed * 3 + wide_[b + 9]); }",
+                "  { @int@ b, back = 1 - (@int@)hop; c_ = 0; for (b = 5; b < 9; b += back) { wide_[b + 60]++; if (++c_ > 3) break; if (!back) break; } }",
                 "  { @signed char@ b; for (b = -5; b < 5; b++) mixed = (@unsigned@)(mixed * 3 + wide_[b + 9]); }",
                 "  { @char@ b; for (b = 0; b < limit; b++) { la0[b]++; if (b == 2) *to_limit = 4; } }",
                 `  { @char@ b; for (b = 0; b < 9; b++) { lp[b]++; if (b == n) *to_lp = la1 + 5; } }`,

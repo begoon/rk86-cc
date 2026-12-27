@@ -112,6 +112,12 @@ amount on every pass. `pointers.ts` gives it a pointer that moves together with
 and the row of `t[y][x]` is found once, before the loop. If nothing else needs
 `i`, it becomes a count that runs down to zero.
 
+The step may be any amount that stays the same in the loop, as in the sieve's
+`for (k = i + p; k < N; k += p) flags[k] = 0`. There the number of passes would
+take a division, so the pointer itself is compared with the end of the array.
+That is right only if neither can pass 65535: the array must lie at a known
+address, and the largest step must be known from what is assigned to `p`.
+
 A pointer needs a pair of registers, so this can also make a loop slower. Each
 loop is compiled both ways, inner loops first, and the cheaper way is kept. A
 loop is left alone when:
@@ -119,7 +125,7 @@ loop is left alone when:
 - the body changes `i`, or a byte `i` could wrap around;
 - the array's address may change in the loop: by name, in a function it calls,
   or through a pointer, if the address of that variable is taken anywhere;
-- the step is not `i++` or `i--`, or the loop is not a `for`.
+- the step changes in the loop, or the loop is not a `for`.
 
 ## 32-bit integers
 
@@ -149,7 +155,7 @@ memory back, so the stack can use it again.
 
 - Use `char` wherever a value fits, and `unsigned` rather than `int`:
   signed comparison and `>>` cost more.
-- Index arrays in simple `for` loops with `i++`: the compiler walks them with a
+- Index arrays in simple `for` loops: the compiler walks them with a
   pointer when that is faster. In other loops use a pointer yourself, because
   indexing adds the base every time.
 - Give 256-byte tables `__align(256)`.

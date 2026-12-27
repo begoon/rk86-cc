@@ -20,6 +20,7 @@ export interface Program {
     funcs: FuncInfo[]; // callees first
     byName: Map<Sym, FuncInfo>;
     unit: Unit;
+    top: number; // variables lie below this address
 }
 
 export class LinkError extends Error {}
@@ -321,7 +322,7 @@ function joinDivisions(f: FuncInfo, unit: Unit, wide = false) {
 
 // ---------------------------------------------------------------- the program
 
-export function lower(unit: Unit, entry = "main"): Program {
+export function lower(unit: Unit, top = 0xffff, entry = "main"): Program {
     const main = unit.names.get(entry);
     if (main?.kind !== "func" || !main.def) throw new LinkError(`${entry}() is not defined`);
     const labels = new Map<string, Sym>();
@@ -428,7 +429,7 @@ export function lower(unit: Unit, entry = "main"): Program {
         settleArguments(f, unit);
         stackFrame(f, unit);
     }
-    return { funcs, byName: infos, unit };
+    return { funcs, byName: infos, unit, top };
 }
 
 // Locals are saved before the arguments of a recursive call are computed and

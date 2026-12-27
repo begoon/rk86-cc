@@ -160,34 +160,35 @@ export const memOf = (e: Extract<Expr, { k: "sym" }>): Mem => ({
     ...(e.t.vol || e.s.t.vol || e.s.at !== undefined ? { vol: true } : {}),
 });
 
-// The interval of values e can take, in its own type.
-export function range(e: Expr): [number, number] {
+// The interval of values e can take, in its own type; known holds what is
+// known about variables beyond their types.
+export function range(e: Expr, known?: Map<Sym, [number, number]>): [number, number] {
     const t = e.t;
     const full: [number, number] =
         t.k === "int" ? (t.bool ? [0, 1] : t.size === 4 ? (t.signed ? [-(2 ** 31), 2 ** 31 - 1] : [0, 2 ** 32 - 1]) : t.size === 1 ? (t.signed ? [-128, 127] : [0, 255]) : t.signed ? [-32768, 32767] : [0, 65535]) : [0, 65535];
     const fit = (lo: number, hi: number): [number, number] => (lo >= full[0] && hi <= full[1] ? [lo, hi] : full);
     switch (e.k) {
         case "num": return [e.v, e.v];
-        case "sym": return e.s.narrow !== undefined ? [0, e.s.narrow] : full;
-        case "cast": return fit(...range(e.e));
+        case "sym": return e.s.narrow !== undefined ? [0, e.s.narrow] : e.off === 0 && known?.has(e.s) ? fit(...known.get(e.s)!) : full;
+        case "cast": return fit(...range(e.e, known));
         case "cmp":
         case "lnot":
         case "land":
         case "lor": return [0, 1];
-        case "comma": return fit(...range(e.r));
+        case "comma": return fit(...range(e.r, known));
         case "sel": {
-            const [a, b] = range(e.a);
-            const [c, d] = range(e.b);
+            const [a, b] = range(e.a, known);
+            const [c, d] = range(e.b, known);
             return fit(Math.min(a, c), Math.max(b, d));
         }
         case "neg": {
-            const [a, b] = range(e.e);
+            const [a, b] = range(e.e, known);
             return fit(-b, -a);
         }
         case "lcmp": return [-1, 1];
         case "bin": {
-            const [a, b] = range(e.l);
-            const [c, d] = range(e.r);
+            const [a, b] = range(e.l, known);
+            const [c, d] = range(e.r, known);
             switch (e.op) {
                 case "+": return fit(a + c, b + d);
                 case "-": return fit(a - d, b - c);

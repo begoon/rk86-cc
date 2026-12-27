@@ -53,25 +53,33 @@ function compileFunction(prog: Program, info: FuncInfo, done: Map<Sym, FuncCode>
     const plain = allocate(prog, info, done, 4);
     if (info.sym.naked || def.usesBC) return plain.func;
     const original = { body: def.body, locals: def.locals };
-    let kept = original;
+    const loops = numberLoops(info);
+    const start = { body: def.body, locals: def.locals };
+    // Which addresses of which loops get a pointer: all of them, or just one.
+    type Choice = { id: number; only?: number };
+    let chosen: Choice[] = [];
     let cost = plain.quick;
-    for (const id of numberLoops(info)) {
-        const before = kept === original ? { body: def.body, locals: def.locals } : kept;
-        const attempt = (only?: number): number => {
-            def.body = before.body;
-            def.locals = [...before.locals];
-            const groups = walkLoop(prog, info, id, only);
-            if (!groups) return 0;
-            const x = allocate(prog, info, done, 1);
-            if (x.cost < cost) (cost = x.cost), (kept = { body: def.body, locals: def.locals });
-            return groups;
-        };
-        const groups = attempt();
+    const rewrite = (choices: Choice[]): number => {
+        Object.assign(def, { body: start.body, locals: [...start.locals] });
+        return choices.reduce((_, c) => walkLoop(prog, info, c.id, c.only), 0);
+    };
+    const attempt = (choices: Choice[]): number => {
+        const groups = rewrite(choices);
+        if (!groups && choices.length) return 0;
+        const x = choices.length ? allocate(prog, info, done, 1).cost : plain.quick;
+        if (x < cost) (cost = x), (chosen = choices);
+        return groups;
+    };
+    for (const id of loops) {
+        const before = chosen;
+        const groups = attempt([...before, { id }]);
         // Several addresses may be more than the registers can hold.
-        if (groups > 1) for (let n = 0; n < Math.min(groups, 3); n++) attempt(n);
-        Object.assign(def, kept === original ? before : kept);
+        if (groups > 1) for (let only = 0; only < Math.min(groups, 3); only++) attempt([...before, { id, only }]);
     }
-    if (kept === original) return plain.func;
+    // A pointer that paid at first may be in the way of a later one.
+    if (chosen.length > 1) for (const c of chosen) attempt(chosen.filter((x) => x !== c));
+    rewrite(chosen);
+    if (!chosen.length) return plain.func;
     const best = allocate(prog, info, done, 4);
     if (best.cost < plain.cost) return best.func;
     Object.assign(def, original);
@@ -211,7 +219,8 @@ export function compile(source: string, file: string, opts: Options = {}): Outpu
     for (const [k, v] of Object.entries(opts.defines ?? {})) pp.define(k, v);
     const parser = new Parser(pp.run(source, file), (t) => pp.expand(t));
     const unit = parser.parse();
-    const prog = lower(unit);
+    // A program that starts above the stack may reach to the end of memory.
+    const prog = lower(unit, org < (stack || 0x7600) ? stack || 0x7600 : 0xffff);
 
     const done = new Map<Sym, FuncCode>();
     for (const f of prog.funcs) done.set(f.sym, compileFunction(prog, f, done));

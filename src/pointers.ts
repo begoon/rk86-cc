@@ -4,13 +4,12 @@
 // walk along instead, and i, if nothing else needs it, only counts down.
 // Whether that pays depends on the registers, so compiler.ts compiles both.
 import {
-    U8, UINT, binary, cmp, conv, hasEffects, isScalar, isSigned, mapChildren, mapExpr, num, range, sizeOf, walkExpr, walkStmt,
+    INT, U8, UINT, binary, cmp, conv, hasEffects, isScalar, isSigned, mapChildren, mapExpr, num, range, sizeOf, walkExpr, walkStmt,
     type CType, type Expr, type Stmt, type Sym,
 } from "./ast.ts";
 import { mentions, type FuncInfo, type Program } from "./lower.ts";
 
 type For = Extract<Stmt, { k: "for" }>;
-type Inc = Extract<Expr, { k: "inc" }>;
 
 const clone = (e: Expr) => mapExpr(e, (x) => x);
 const varOf = (s: Sym, t: CType = s.t): Expr => ({ k: "sym", s, off: 0, t });
@@ -188,10 +187,11 @@ function deadAfter(body: Stmt, loop: Stmt, v: Sym): boolean {
 
 // ---------------------------------------------------------------- the loop
 
-// i in the step, if the step is a chain that adds a constant to it once.
-function stepsOf(step: Expr | undefined): Inc[] {
+// The assignments to variables in the step: i++, i += 2, j--.
+type Step = Extract<Expr, { k: "inc" | "assign" }>;
+function stepsOf(step: Expr | undefined): Step[] {
     if (step?.k === "comma") return [...stepsOf(step.l), ...stepsOf(step.r)];
-    return step?.k === "inc" && step.l.k === "sym" ? [step] : [];
+    return (step?.k === "inc" || step?.k === "assign") && step.l.k === "sym" ? [step] : [];
 }
 const wide = (e: Expr): Expr => {
     while (e.k === "cast" && sizeOf(e.t) >= sizeOf(e.e.t) && !(e.t.k === "int" && e.t.bool)) e = e.e;
@@ -199,17 +199,78 @@ const wide = (e: Expr): Expr => {
 };
 const conjuncts = (c?: Expr): Expr[] => (!c ? [] : c.k === "land" ? [...conjuncts(c.l), ...conjuncts(c.r)] : [c]);
 
-// Does "i += d" never leave the range of a byte while the loop runs?
-function stays(i: Sym, d: number, c: Expr | undefined, first: number | undefined): boolean {
+type Bounds = Map<Sym, [number, number]>;
+
+// Does "i += d", with d from lo to hi, never leave the range of a byte while
+// the loop runs?
+function stays(i: Sym, [dlo, dhi]: [number, number], c: Expr | undefined, first: number | undefined, known: Bounds): boolean {
     if (sizeOf(i.t) === 2) return true;
-    if (isSigned(i.t) || Math.abs(d) !== 1 || (i.t.k === "int" && i.t.bool)) return false;
+    if (isSigned(i.t) || (i.t.k === "int" && i.t.bool) || (dlo < 0 && dhi >= 0)) return false;
     return conjuncts(c).some((x) => {
-        if (d < 0 && isWhole(wide(x), i)) return true;
+        if (dlo === -1 && isWhole(wide(x), i)) return true;
         if (x.k !== "cmp" || !isWhole(wide(x.l), i)) return false;
-        const [lo, hi] = range(x.r);
-        if (d < 0) return (x.op === "!=" && x.r.k === "num" && x.r.v === 0) || (x.op === ">" && lo >= 0) || (x.op === ">=" && lo >= 1);
-        return (x.op === "<" && hi <= 255) || (x.op === "!=" && x.r.k === "num" && first !== undefined && first <= x.r.v && x.r.v <= 255);
+        const [lo, hi] = range(x.r, known);
+        if (dhi < 0) return (dlo === -1 && x.op === "!=" && x.r.k === "num" && x.r.v === 0) || (x.op === ">" && lo + 1 + dlo >= 0) || (x.op === ">=" && lo + dlo >= 0);
+        return (x.op === "<" && hi - 1 + dhi <= 255) || (dhi === 1 && x.op === "!=" && x.r.k === "num" && first !== undefined && first <= x.r.v && x.r.v <= 255);
     });
+}
+
+// What the values of local variables can be, from everything assigned to them.
+// A counter of "for (...; i < n; i += d)" ends below n + d.
+function bounds(body: Stmt): Bounds {
+    const values = new Map<Sym, ((known: Bounds) => [number, number])[]>();
+    const bad = new Set<Sym>();
+    const add = (s: Sym, f: (known: Bounds) => [number, number]) => void (values.get(s) ?? values.set(s, []).get(s)!).push(f);
+    const counted = new Set<Expr>();
+    let asm = false;
+    walkStmt(body, () => {}, (s) => {
+        if (s.k === "asm") asm = true;
+        if (s.k !== "for") return;
+        for (const step of stepsOf(s.step)) {
+            const l = step.l as Extract<Expr, { k: "sym" }>;
+            const up = step.k === "inc" ? step.d : addend(step);
+            const limit = conjuncts(s.c).find((x) => x.k === "cmp" && x.op === "<" && isWhole(wide(x.l), l.s));
+            if (up === undefined || up <= 0 || limit?.k !== "cmp" || !isWhole(l, l.s)) continue;
+            // Nothing else in the loop may touch it between the test and the step.
+            let writes = 0;
+            const count = (e: Expr) => void ((e.k === "assign" || e.k === "inc" || e.k === "rmw") && e.l.k === "sym" && e.l.s === l.s && writes++);
+            walkStmt({ ...s, init: undefined }, count);
+            if (writes !== 1) continue;
+            counted.add(step);
+            add(l.s, (known) => {
+                const [, hi] = range(limit.r, known);
+                return [0, hi - 1 + up]; // the lower end comes from where it starts
+            });
+        }
+    });
+    if (asm) return new Map();
+    walkStmt(body, (e) => {
+        if (e.k === "addr") bad.add(e.s);
+        const places = e.k === "divmod" ? [e.q, e.m] : e.k === "lcall" ? [e.lo, e.hi] : (e.k === "inc" || e.k === "rmw") && !counted.has(e) ? [e.l] : [];
+        for (const x of places) if (x.k === "sym") bad.add(x.s);
+        if (e.k !== "assign" || e.l.k !== "sym" || counted.has(e)) return;
+        if (isWhole(e.l, e.l.s)) add(e.l.s, (known) => range(conv(e.r, e.l.t), known));
+        else bad.add(e.l.s);
+    });
+    let known: Bounds = new Map();
+    for (let n = 0; n < 4; n++) {
+        const next: Bounds = new Map();
+        for (const [s, list] of values) {
+            if (bad.has(s) || !s.local || s.param || s.escaped || s.t.vol || !isScalar(s.t) || sizeOf(s.t) > 2) continue;
+            const all = list.map((f) => f(known));
+            const r: [number, number] = [Math.min(...all.map((x) => x[0])), Math.max(...all.map((x) => x[1]))];
+            const [lo, hi] = range(varOf(s));
+            if (r[0] >= lo && r[1] <= hi) next.set(s, r);
+        }
+        known = next;
+    }
+    return known;
+}
+// n, if e is i = i + n
+function addend(e: Step): number | undefined {
+    if (e.k !== "assign" || e.l.k !== "sym") return;
+    const r = wide(e.r.k === "cast" ? e.r.e : e.r);
+    return r.k === "bin" && r.op === "+" && r.r.k === "num" && isWhole(wide(r.l), e.l.s) ? r.r.v : undefined;
 }
 
 interface Line {
@@ -292,8 +353,10 @@ export function walkLoop(prog: Program, info: FuncInfo, id: number, only?: numbe
         }
     };
 
-    // A loop counter: a local that only the step changes, by a constant.
+    // A loop counter: a local that only the step changes, by the same amount on
+    // every pass.
     const steps = stepsOf(loop.step);
+    const known = bounds(def.body);
     const init = loop.init;
     let start = init;
     while (start?.k === "block") start = start.list.at(-1);
@@ -306,10 +369,8 @@ export function walkLoop(prog: Program, info: FuncInfo, id: number, only?: numbe
         const stepWith = (x: Expr, e = loop.step!): Expr => (e === step ? x : e.k === "comma" ? { ...e, l: stepWith(x, e.l), r: stepWith(x, e.r) } : e);
         const other = stepWith(num(0));
         if ([ownChanges(loop.body, prog), loop.c && ownChanges(loop.c, prog), ownChanges(other, prog)].some((x) => x?.vars.has(i))) continue;
-        const { d } = step;
         const begins = start?.k === "expr" && start.e.k === "assign" && isWhole(start.e.l, i) ? start.e.r : undefined;
         const first = begins?.k === "num" ? begins.v : undefined;
-        if (!stays(i, d, loop.c, first) && i.narrow === undefined) continue;
 
         // e as k * i + parts + n, modulo 65536
         const line = (e: Expr): Line | undefined => {
@@ -333,6 +394,20 @@ export function walkLoop(prog: Program, info: FuncInfo, id: number, only?: numbe
                 if (a) return { k: a.k * m, parts: a.parts.map((x) => binary("*", conv(x, UINT), num(m, UINT), UINT)), n: a.n * m };
             }
         };
+        // The step: a number d, or by, which does not change in the loop.
+        let by: Expr | undefined;
+        let d: number | undefined;
+        if (step.k === "inc") d = step.d;
+        else {
+            const x = line(step.r.k === "cast" && sizeOf(step.r.t) === 1 ? step.r.e : step.r);
+            if (!x || (x.k & 0xffff) !== 1) continue;
+            if (x.parts.length) by = binary("+", x.parts.map((y) => conv(y, UINT)).reduce((a, b) => binary("+", a, b, UINT)), num(x.n, UINT), UINT);
+            else d = (x.n << 16) >> 16;
+        }
+        if (d === 0) continue;
+        const pace: [number, number] = d !== undefined ? [d, d] : range(by!, known);
+        if (!stays(i, pace, loop.c, first, known)) continue;
+
         interface Group { l: Line; p: Sym; }
         const groups = new Map<string, Group>();
         const names = new Map<Sym, number>();
@@ -397,20 +472,86 @@ export function walkLoop(prog: Program, info: FuncInfo, id: number, only?: numbe
         if (!groups.size) continue;
 
         const set = (s: Sym, r: Expr): Stmt => ({ k: "expr", e: { k: "assign", t: s.t, l: varOf(s), r } });
-        const from = ({ k, parts, n }: Line): Expr => {
+        const base = ({ k, parts, n }: Line): Expr => {
             const at = first !== undefined ? num(first * k, UINT) : binary("*", conv(varOf(i), UINT), num(k, UINT), UINT);
             return binary("+", [...parts.map((x) => conv(clone(x), UINT)), at].reduce((a, b) => binary("+", a, b, UINT)), num(n, UINT), UINT);
         };
-        const heads = [...groups.values()].map((g) => set(g.p, from(g.l)));
-        const moves = [...groups.values()].map((g): Expr => ({ k: "inc", t: UINT, l: varOf(g.p), d: ((g.l.k * d) << 16) >> 16, post: false }));
+        const heads = [...groups.values()].map((g) => set(g.p, base(g.l)));
+        const temp = (t: CType, name: string): Sym => {
+            const s: Sym = { name: "", asm: prog.unit.asmName(`_${def.sym.name}__${name}`), kind: "var", t, local: true, scope: loop.scope ?? [0, Infinity] };
+            def.locals.push(s);
+            return s;
+        };
+        const moves = [...groups.values()].map((g): Expr => {
+            const p = varOf(g.p);
+            if (d !== undefined) return { k: "inc", t: UINT, l: p, d: ((g.l.k * d) << 16) >> 16, post: false };
+            let far = binary("*", clone(by!), num(g.l.k, UINT), UINT);
+            if (far.k !== "sym" && far.k !== "cast") {
+                const s = temp(UINT, "d");
+                heads.push(set(s, far));
+                far = varOf(s);
+            }
+            return { k: "assign", t: UINT, l: p, r: binary("+", varOf(g.p), far, UINT) };
+        });
         def.locals.push(...[...groups.values()].map((g) => g.p));
 
-        const idle = !mentions(body, i) && !mentions(rest, i) && deadAfter(def.body, loop, i);
-        let made: Stmt | undefined;
-        if (idle && loop.step === step && d === 1 && first !== undefined && first >= 0 && lone(init)) made = countdown(c, i, first, heads, moves, body);
+        const from = range(begins ? conv(begins, i.t) : varOf(i), known); // where i starts
+        // Both ways to do without i need a test before the first pass, unless
+        // it is known to be true: if (start < limit) do ... while (...).
+        const entered = (list: Stmt[], again: Expr): Stmt | undefined => {
+            if (c?.k !== "cmp") return;
+            const enters = first !== undefined ? cmp(c.op, num(first, c.l.t), clone(c.r)) : clone(c);
+            if (enters.k === "num" && !enters.v) return;
+            const all = moves.reduce((l: Expr | undefined, r) => comma(l, r), undefined);
+            const run: Stmt = { k: "block", list: [...heads, ...list, { k: "do", c: comma(all, again), body }] };
+            const guarded: Stmt = enters.k === "num" ? run : { k: "if", c: enters, a: run };
+            return first !== undefined && lone(init) ? guarded : { k: "block", list: [...(init ? [init] : []), guarded] };
+        };
+        const limited = (): Expr | undefined => (c?.k === "cmp" && isWhole(wide(c.l), i) && !hasEffects(c.r) && fixed(c.r) && !mentions(c.r, i) && sizeOf(c.r.t) <= 2 ? c.r : undefined);
+        // i only counts the passes: n = passes; do ... while (--n).
+        const countdown = (): Stmt | undefined => {
+            const limit = limited();
+            if (!limit || c?.k !== "cmp" || d === undefined || d < 1) return;
+            const [lo] = from;
+            const [low, high] = range(limit, known);
+            if (d > 1 && (limit.k !== "num" || first === undefined)) return;
+            // "!=" must not run past the limit
+            if (c.op === "!=" ? d !== 1 || low < 0 || first === undefined || (limit.k === "num" ? limit.v < first : first !== 0) : c.op !== "<") return;
+            if (lo < 0) return;
+            const start = first !== undefined ? num(first, UINT) : conv(varOf(i), UINT);
+            const passes = d > 1 ? num(Math.ceil((high - lo) / d), UINT) : binary("-", conv(clone(limit), UINT), start, UINT);
+            const exact = passes.k === "num" ? passes.v : undefined;
+            const t = (exact ?? high - lo + 1) <= 256 ? U8 : UINT;
+            const n = temp(t, "n");
+            return entered([set(n, conv(passes, t))], { k: "inc", t, l: varOf(n), d: -1, post: false });
+        };
+        // The pointer itself meets the end: do ... while (p < end). Neither it nor
+        // the end may pass 65535, so the array must lie at a known place and the
+        // step have a limit.
+        const race = (): Stmt | undefined => {
+            const limit = limited();
+            if (!limit || c?.k !== "cmp" || c.op !== "<" || pace[0] < 1) return;
+            const [lo] = from;
+            const [, high] = range(limit, known);
+            for (const { l, p } of groups.values()) {
+                const k = (l.k << 16) >> 16;
+                const at = l.parts[0];
+                if (k < 1 || l.parts.length !== 1 || at.k !== "addr" || at.s.kind !== "var" || lo < 0 || l.n + k * lo < 0) continue;
+                const top = at.s.at !== undefined ? at.s.at : prog.top;
+                if (top + l.n + k * (high - 1 + pace[1]) > 0xffff || top + l.n + k * high > 0xffff) continue;
+                const end = binary("+", clone(at), binary("+", binary("*", conv(clone(limit), UINT), num(k, UINT), UINT), num(l.n, UINT), UINT), UINT);
+                if (end.k === "addr") return entered([], { k: "cmp", op: "<", l: varOf(p), r: end, t: INT });
+                const e = temp(UINT, "e");
+                return entered([set(e, end)], { k: "cmp", op: "<", l: varOf(p), r: varOf(e), t: INT });
+            }
+        };
+
+        const idle = loop.step === step && !mentions(body, i) && deadAfter(def.body, loop, i);
+        const idleBeside = idle || (!mentions(body, i) && !mentions(rest, i) && deadAfter(def.body, loop, i));
+        let made = idle ? countdown() ?? race() : undefined;
         if (!made) {
             // The step in its old place, with the pointers moving beside it.
-            const unused = idle && !(c && mentions(c, i));
+            const unused = idleBeside && !(c && mentions(c, i));
             const along = moves.reduce((l: Expr | undefined, r) => comma(l, r), unused ? undefined : { ...step })!;
             const s: Stmt = { ...loop, c, step: rewrite(stepWith(along)), body };
             // A constant start is known before i is set, and is seen better there.
@@ -430,31 +571,4 @@ export function walkLoop(prog: Program, info: FuncInfo, id: number, only?: numbe
         return seen.length;
     }
     return 0;
-
-    // i only counts the passes: i = passes; do ... while (--i).
-    function countdown(c: Expr | undefined, i: Sym, first: number, heads: Stmt[], moves: Expr[], body: Stmt): Stmt | undefined {
-        if (c?.k !== "cmp" || (c.op !== "<" && c.op !== "!=") || !isWhole(wide(c.l), i) || hasEffects(c.r) || !fixed(c.r) || mentions(c.r, i) || sizeOf(c.r.t) > 2) return;
-        if (c.op === "!=" && c.r.k !== "num" && first !== 0) return;
-        const enters = cmp(c.op, num(first, c.l.t), clone(c.r));
-        if (enters.k === "num" && !enters.v) return;
-        // A signed limit above 32767 is negative, and then the loop is not entered.
-        const passes = binary("-", conv(clone(c.r), UINT), num(first, UINT), UINT);
-        const [, hi] = range(c.r);
-        const count = hi - first;
-        if (c.op === "!=" && c.r.k === "num" && c.r.v < first) return;
-        if (c.op === "!=" && range(c.r)[0] < 0) return;
-        const t = count <= (c.r.k === "num" ? 256 : 255) ? U8 : UINT;
-        const n: Sym = { name: i.name, asm: prog.unit.asmName(`_${def.sym.name}__n`), kind: "var", t, local: true, scope: loop.scope ?? [0, Infinity] };
-        def.locals.push(n);
-        const down: Expr = { k: "inc", t, l: varOf(n), d: -1, post: false };
-        const run: Stmt = {
-            k: "block",
-            list: [
-                ...heads,
-                { k: "expr", e: { k: "assign", t, l: varOf(n), r: conv(passes, t) } },
-                { k: "do", c: comma(moves.reduce((l: Expr | undefined, r) => comma(l, r), undefined), down), body },
-            ],
-        };
-        return enters.k === "num" ? run : { k: "if", c: enters, a: run };
-    }
 }
