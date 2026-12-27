@@ -55,6 +55,7 @@ struct Cell *sheet[ROWS][COLS];
 struct Ref cursor;
 u8 left, top; // the first column and row on the screen
 u16 room = ROOM;
+u8 used; // no cells from this row on
 
 // ------------------------------------------------------------ the screen
 
@@ -460,7 +461,7 @@ void calculate(struct Cell *c) {
 // A chain of cells deeper than MAX_NESTING takes several passes. When a pass
 // gets nowhere, what is left goes around in a circle.
 void recalculate(void) {
-    struct Cell **p, **all = &sheet[0][0] + ROWS * COLS, **end = &sheet[0][0], *c;
+    struct Cell **p, **all = &sheet[0][0] + used * COLS, **end = &sheet[0][0], *c;
     u16 stale = 0, before;
     for (p = &sheet[0][0]; p < all; p++)
         if ((c = *p) != NULL && c->kind == FORMULA) {
@@ -525,6 +526,7 @@ u8 set(struct Ref r, const char *text) {
         }
     }
     sheet[r.row][r.col] = c;
+    if (r.row >= used) used = r.row + 1;
     return 1;
 }
 
@@ -532,6 +534,7 @@ void erase_all(void) {
     struct Ref r;
     for (r.row = 0; r.row < ROWS; r.row++)
         for (r.col = 0; r.col < COLS; r.col++) erase(r);
+    used = 0;
 }
 
 // ------------------------------------------------------------ references
@@ -744,6 +747,7 @@ void insert_row(void) {
         }
     memmove(sheet[row + 1], sheet[row], (ROWS - 1 - row) * sizeof sheet[0]);
     for (u8 x = 0; x < COLS; x++) sheet[row][x] = NULL;
+    if (row < used && used < ROWS) used++;
     if (!shift_formulas(row, 1)) say("SOME FORMULAS DID NOT FIT.");
 }
 
@@ -752,6 +756,7 @@ void delete_row(void) {
     for (r.col = 0; r.col < COLS; r.col++) erase(r);
     memmove(sheet[r.row], sheet[r.row + 1], (ROWS - 1 - r.row) * sizeof sheet[0]);
     for (u8 x = 0; x < COLS; x++) sheet[ROWS - 1][x] = NULL;
+    if (r.row < used) used--;
     shift_formulas(r.row, -1);
 }
 

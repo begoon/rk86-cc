@@ -87,5 +87,15 @@ describe.skipIf(!hasCc)("tally does the same as on the host", () => {
         };
         for (const [name, keys] of Object.entries(edits)) expect([name, ...last(keys + "\x0c")]).toEqual([name, ...last(keys + fresh)]);
     });
+    test("formulas in the last rows are found after rows come and go", () => {
+        // B59 is a formula of B1; then B1 changes
+        const low = go("B59") + "=B1+1\r";
+        const at = (keys: string, ref: string) => last(low + keys + go("B1") + "5\r" + go(ref)).find((x) => x.startsWith(ref.slice(1)))?.slice(4).replace(/[[\]]/g, "").trim();
+        expect(at("", "A59")).toBe("6");
+        expect(at(go("A30") + "\tI", "A60")).toBe("6");
+        expect(at(go("A30") + "\tD", "A58")).toBe("6");
+        expect(at(go("A60") + "1\r\x1f" + go("A30") + "\tI", "A60")).toBe("6"); // a last row that was in use once
+        expect(at("\tN" + low, "A59")).toBe("6");
+    });
     test("a sheet comes back from the tape", () => expect(last("\tX\tS \tN\tL")).toEqual(last("\tX").with(1, "LOADED.")));
 });
