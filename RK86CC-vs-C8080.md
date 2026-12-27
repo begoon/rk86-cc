@@ -4,8 +4,8 @@ A comparison with [C8080](https://github.com/alemorf/c8080) by Aleksey
 Morozov, a C compiler for the 8080 written in C++. Measured on 26 December
 2026 against its commit `c1c443f` (19 July 2026), built from source, and
 rk86-cc 0.1.0; the rows of the language table for structs by value, compound
-literals, `_Static_assert` and `malloc`, and the kernel table, come from later
-rk86-cc (`master` after 0.2.0). The C8080 side was measured again then, on
+literals, `_Static_assert` and `malloc`, and the kernel table, come from
+rk86-cc 0.3.0. The C8080 side was measured again then, on
 Linux, with the same results.
 ([c8080-js](https://github.com/begoon/c8080-js), the TypeScript port of
 C8080, was not measured: it has a code generator of its own, computes `long`

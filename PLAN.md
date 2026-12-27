@@ -42,8 +42,8 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 - Tried and dropped: the `offset[k]` loop in `flood` as a pointer loop is 3.6% slower (a pointer in memory costs more than a byte counter in B); unrolled it is 6% faster but 151 bytes bigger.
 - Left: only B, C and BC hold variables, so `flood` keeps `i`, `j` and its pointers in memory; `a[i]` with `i` counting adds the base on every pass.
 
-## 7. Release 0.3.0
-- Publish what has landed since 0.2.0: structs of one or two bytes in registers, the browser playground, syntax colouring. `just bump`, `just tag`, and the publish workflow does the rest (`RELEASING.md`).
+## 7. Release 0.3.0 (done)
+- What landed since 0.2.0: structs of one or two bytes in registers, the faster code of step 6, the `switch` crash fix, the browser playground with syntax colouring.
 
 ## 8. A struct result in place
 - The leftover from step 1: a local that is only returned lives in the caller's result, through the hidden pointer, instead of being copied there.
