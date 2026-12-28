@@ -13,6 +13,10 @@ test:
 fuzz count="1000" seed="1":
     bun test/fuzz.ts {{count}} {{seed}}
 
+# only the small ones, which are much quicker
+fuzz-small count="500" seed="1":
+    bun test/fuzz.ts {{count}} {{seed}} 0 small
+
 # compile a program into out/
 build file:
     bun bin/rk86-cc.ts {{file}} -l -v -o out/{{file_stem(file)}}.rk

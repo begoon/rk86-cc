@@ -57,3 +57,24 @@ jobs:
           seed=$((10000000 + GITHUB_RUN_NUMBER * 1000 + ${{ matrix.part }} * 100))
           echo "seeds $seed to $((seed + 99))"
           bun test/fuzz.ts 100 "$seed"
+
+  # 500 small programs: quick to compile, and some mistakes show only in them.
+  # Only seeds divisible by 3 are small, so 500 of them span 1500 numbers.
+  fuzz-small:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      - name: Fuzz small programs against the host C compiler
+        run: |
+          seed=$((21000000 + GITHUB_RUN_NUMBER * 1500))
+          echo "small programs with seeds $seed to $((seed + 1497))"
+          bun test/fuzz.ts 500 "$seed" 4 small

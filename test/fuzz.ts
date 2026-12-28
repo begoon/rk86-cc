@@ -1,7 +1,9 @@
 // Differential fuzzer: random programs go through this compiler and through
 // the host's C compiler (with 16-bit arithmetic spelled out), and must print
 // the same. Programs with odd seeds also use 32-bit integers; every third one is
-// small, about one or two subjects.   bun test/fuzz.ts [count] [seed]
+// small, about one to three subjects.
+//     bun test/fuzz.ts [count] [seed] [jobs] [small]
+// With "small" as the last word all of them are: only seeds divisible by 3 are used.
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1451,13 +1453,16 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
     }
 }
 
-const count = +(process.argv[2] ?? 200);
-const seed = +(process.argv[3] ?? 1);
+const small = process.argv.at(-1) === "small";
+const args = process.argv.slice(2, small ? -1 : undefined);
+const step = small ? 3 : 1;
+const count = +(args[0] ?? 200);
+const seed = Math.ceil(+(args[1] ?? 1) / step) * step;
 // The seeds are shared out between several processes: [jobs] [job].
-const jobs = +(process.argv[4] ?? 0) || Math.min(8, Math.max(1, Math.floor(availableParallelism() / 2)));
-const job = process.argv[5];
+const jobs = +(args[2] ?? 0) || Math.min(8, Math.max(1, Math.floor(availableParallelism() / 2)));
+const job = args[3];
 if (job === undefined && jobs > 1) {
-    const all = Array.from({ length: jobs }, (_, k) => Bun.spawn(["bun", import.meta.path, String(count), String(seed), String(jobs), String(k)], { stdout: "pipe", stderr: "inherit" }));
+    const all = Array.from({ length: jobs }, (_, k) => Bun.spawn(["bun", import.meta.path, String(count), String(seed), String(jobs), String(k), ...(small ? ["small"] : [])], { stdout: "pipe", stderr: "inherit" }));
     const texts = await Promise.all(all.map((p) => new Response(p.stdout).text()));
     const total = [0, 0, 0];
     for (const t of texts) {
@@ -1508,6 +1513,6 @@ async function one(n: number) {
         console.log(`seed ${n}: ${base}.rk.c differs at value ${k}: want ${a[k]}, got ${got.length < 400 && !/^\d/.test(got) ? got : b[k]}`);
     }
 }
-for (let n = seed + +(job ?? 0); n < seed + count; n += jobs) await one(n);
+for (let n = +(job ?? 0); n < count; n += jobs) await one(seed + n * step);
 console.log(`${ran} programs compared, ${bad} differ, ${slow} too slow`);
 process.exit(bad ? 1 : 0);

@@ -185,7 +185,7 @@ stubs deliberately destroy every register they are allowed to.
 Lantern and Tally, with the stand-in `test/host/rk86.h`, and the two must print
 the same: the computer plays the game, scripts of keys work the spreadsheet.
 
-`test/fuzz.ts` writes random programs (those with odd seeds use longs), with functions
+`test/fuzz.ts` writes random programs (those with odd seeds use longs, every third is small), with functions
 that take and return structs (half of them of one or two bytes), compiles each with this compiler and
 with the host's C compiler, and compares what they print. Run it after any
 change to `codegen.ts`, `optimizer.ts`, `lower.ts` or `long.ts`.
