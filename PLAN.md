@@ -147,25 +147,28 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 - `test/macros.ts` writes programs full of macros, conditions and skipped garbage: `just fuzz-macros`, and 500 on every push. Fourteen mistakes put back one at a time are all noticed.
 - Left out on purpose: `args...`, `__VA_OPT__`, `#elifdef`, `__COUNTER__` and other GNU or C23 extensions.
 
-## 28. Fuzz `sprintf`, run-time formats and the load address
+## 28. Release 0.6.0 (done)
+- What landed since 0.5.3: the preprocessor and declaration fixes above. Some programs with mistakes that went unnoticed are now refused.
+
+## 29. Fuzz `sprintf`, run-time formats and the load address
 - No random program calls `sprintf`, passes a format computed at run time, or is built with `--org`.
 
-## 29. Faster value tracking and liveness
+## 30. Faster value tracking and liveness
 - Profile Lantern and Tally first. The generated code must stay the same byte for byte.
 
-## 30. A wider register search
-- Only after 29: it gave Lantern 0.3% and `life` 2%, but compiling took 70% longer (20).
+## 31. A wider register search
+- Only after 30: it gave Lantern 0.3% and `life` 2%, but compiling took 70% longer (20).
 
-## 31. A third real program
+## 32. A third real program
 - A text editor: long strings, `memmove`, the heap and tape files, which a game and a spreadsheet use little. Fix whatever it uncovers.
 
-## 32. More language, only when a program needs it
+## 33. More language, only when a program needs it
 - `typeof` and `_Generic` are settled at compile time, so they are cheap. `setjmp` needs care with variables in B and C. Bit-fields are the largest and the least useful here.
 
-## 33. More library, only when a program needs it
+## 34. More library, only when a program needs it
 - C8080 also has `time`, console and graphics functions. Block graphics would come first.
 
-## 34. Measure against C8080 again
+## 35. Measure against C8080 again
 - The rows of `RK86CC-vs-C8080.md` come from 0.1.0, 0.3.0, 0.5.0 and 0.5.1.
 
 ## Not planned
