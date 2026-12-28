@@ -141,8 +141,30 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 ## 26. Release 0.5.3 (done)
 - What landed since 0.5.2: the three fixes above. No change to the language.
 
+## 27. Fuzz the preprocessor
+- The random programs contain no `#if`, `#undef`, `##`, included files or `_Static_assert`; only unit tests cover them. The host can run all of these, so they fit the existing fuzzer.
+- List the gaps in rarer syntax first (odd declarators, nested initializers), as in 23. Put each bug found back alone to prove that the fuzzer notices it.
+
+## 28. Fuzz `sprintf`, run-time formats and the load address
+- No random program calls `sprintf`, passes a format computed at run time, or is built with `--org`.
+
+## 29. Faster value tracking and liveness
+- Profile Lantern and Tally first. The generated code must stay the same byte for byte.
+
+## 30. A wider register search
+- Only after 29: it gave Lantern 0.3% and `life` 2%, but compiling took 70% longer (20).
+
+## 31. A third real program
+- A text editor: long strings, `memmove`, the heap and tape files, which a game and a spreadsheet use little. Fix whatever it uncovers.
+
+## 32. More language, only when a program needs it
+- `typeof` and `_Generic` are settled at compile time, so they are cheap. `setjmp` needs care with variables in B and C. Bit-fields are the largest and the least useful here.
+
+## 33. More library, only when a program needs it
+- C8080 also has `time`, console and graphics functions. Block graphics would come first.
+
+## 34. Measure against C8080 again
+- The rows of `RK86CC-vs-C8080.md` come from 0.1.0, 0.3.0, 0.5.0 and 0.5.1.
+
 ## Not planned
 - `long long`, `float`, and other machines: large, and of little use on the RK86.
-
-## Open questions
-- Is this order right, or should the game (5) come straight after structs, to steer the rest?
