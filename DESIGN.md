@@ -192,4 +192,5 @@ change to `codegen.ts`, `optimizer.ts`, `lower.ts` or `long.ts`.
 
 `test/registers.ts` writes programs for the parts the host cannot run: functions
 with `__reg`, `__returns` and `__clobbers`, `__naked` ones and `asm`. The same
-program in ordinary C must print the same.
+program in ordinary C must print the same. `test/macros.ts` writes programs about
+the preprocessor, which both compilers get as they are.

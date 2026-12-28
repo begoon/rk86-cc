@@ -99,3 +99,23 @@ jobs:
           seed=$((30000000 + GITHUB_RUN_NUMBER * 500))
           echo "seeds $seed to $((seed + 499))"
           bun test/fuzz.ts 500 "$seed" 4 registers
+
+  # 500 programs about macros, #if and #include.
+  fuzz-macros:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      - name: Fuzz the preprocessor
+        run: |
+          seed=$((50000000 + GITHUB_RUN_NUMBER * 500))
+          echo "seeds $seed to $((seed + 499))"
+          bun test/fuzz.ts 500 "$seed" 4 macros

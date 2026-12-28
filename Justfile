@@ -21,6 +21,10 @@ fuzz-small count="500" seed="1":
 fuzz-registers count="500" seed="1":
     bun test/fuzz.ts {{count}} {{seed}} 0 registers
 
+# macros, #if and #include
+fuzz-macros count="500" seed="1":
+    bun test/fuzz.ts {{count}} {{seed}} 0 macros
+
 # compile a program into out/
 build file:
     bun bin/rk86-cc.ts {{file}} -l -v -o out/{{file_stem(file)}}.rk

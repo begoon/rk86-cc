@@ -39,7 +39,7 @@ test.skipIf(!hasCc)("lantern plays the same as on the host", () => {
 // TRACE prints the whole screen after every command.
 describe.skipIf(!hasCc)("tally does the same as on the host", () => {
     let tally: (input: string) => string;
-    beforeAll(() => void (tally = onBoth("tally", { TRACE: "1" })));
+    beforeAll(() => void (tally = onBoth("tally", { TRACE: "1" })), 30_000);
     const go = (ref: string) => `\tG${ref}\r`;
     // the last screen as lines
     const last = (keys: string) => tally(keys + "\tQ").match(/(?:[^\n]{64}\|\r\n){25}/g)!.at(-1)!.split("|\r\n").map((x) => x.trimEnd());

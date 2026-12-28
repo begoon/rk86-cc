@@ -141,9 +141,11 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 ## 26. Release 0.5.3 (done)
 - What landed since 0.5.2: the three fixes above. No change to the language.
 
-## 27. Fuzz the preprocessor
-- The random programs contain no `#if`, `#undef`, `##`, included files or `_Static_assert`; only unit tests cover them. The host can run all of these, so they fit the existing fuzzer.
-- List the gaps in rarer syntax first (odd declarators, nested initializers), as in 23. Put each bug found back alone to prove that the fuzzer notices it.
+## 27. The preprocessor (done)
+- 291 small programs were compared with the host's compiler first. Wrong without a message: `#if` counted in signed 32 bits, `#x` lost or added spaces after nested expansions, `#line` was ignored. Refused though valid: `0x##n`, `don't` or `1.5` in skipped text, `#if defined(N) && 100 / N`, braces in macro arguments, a backslash inside a name, a global `_Bool` with a value, `extern` in a function before the definition. Accepted though wrong: `09`, `int a; char a;`, `int char`, a local with a parameter's name, a second `#else`. All fixed.
+- Bad numbers, quotes and characters are only marked by the lexer, and reported when the parser gets them.
+- `test/macros.ts` writes programs full of macros, conditions and skipped garbage: `just fuzz-macros`, and 500 on every push. Fourteen mistakes put back one at a time are all noticed.
+- Left out on purpose: `args...`, `__VA_OPT__`, `#elifdef`, `__COUNTER__` and other GNU or C23 extensions.
 
 ## 28. Fuzz `sprintf`, run-time formats and the load address
 - No random program calls `sprintf`, passes a format computed at run time, or is built with `--org`.
