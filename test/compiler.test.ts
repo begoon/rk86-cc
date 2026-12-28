@@ -167,6 +167,72 @@ int CAT(va, lue) = 3; int SELF = 4;
     });
 });
 
+describe("preprocessor details", () => {
+    const X = "#define S(x) #x\n#define X(x) S(x)\n#define CAT(a, b) a##b\n";
+    const text = (d: string, e: string) => main(`printf("%s", ${e});`, `${X}${d}`);
+    const branch = (cond: string, d = "") => main('printf("%d", R);', `${d}\n#if ${cond}\n#define R 1\n#else\n#define R 0\n#endif`);
+    const refused = (d: string, m = "") => expect(() => main(m, d));
+    test("#if has 64 bits, and unsigned numbers", () => {
+        for (const c of ["(0x80000000 | 1) > 0", "~0u > 0", "-1 > 0u", "0u - 1 > 0", "(1 << 31) > 0", "0xFFFFFFFFFFFF > 1", "5LL == 5", "-7 / 2 == -3", "(0 ? 1u : -1) > 0", "'A' == 65"]) expect([c, branch(c)]).toEqual([c, "1"]);
+        for (const c of ["~0 > 0", "4294967295 == -1", "-1 > 0"]) expect([c, branch(c)]).toEqual([c, "0"]);
+    });
+    test("#if does not evaluate what C does not", () => {
+        expect(branch("defined(N) && 100 / N > 5")).toBe("0");
+        expect(branch("!defined(N) || 100 % N")).toBe("1");
+        expect(branch("1 ? 2 : 1 / 0")).toBe("1");
+        refused("#if 1 / 0\n#endif").toThrow("division by zero in #if");
+    });
+    test("the spaces of #x after an expansion", () => {
+        const d = "#define ONE 1\n#define P(a, b) a + b\n#define T(a) [a]\n#define E\n";
+        for (const [e, want] of [["-ONE", "-1"], ["P(1,2)", "1 + 2"], ["T( 1)", "[1]"], ["a E b", "a b"], ["a\nb", "a b"], ["a \\\nb", "a b"], ["a\\\nb", "ab"], ["ONE+T( 2 ) ONE", "1+[2] 1"], [`"a\\n" '"'`, `"a\\n" '"'`]]) expect(text(d, `X(${e})`)).toBe(want);
+    });
+    test("## makes numbers and names out of any pieces", () => {
+        expect(main('printf("%d %d %d %d", HEX(1F), CAT(v, 2x), CAT(a_, 1_2), CAT(1, 2u));', `${X}#define HEX(n) 0x##n\nint v2x = 5, a_1_2 = 4;`)).toBe("31 5 4 12");
+        expect(text("#define M(a, b) a ## #b\n", "M(, hi)")).toBe("hi");
+    });
+    test("only parentheses keep a comma inside an argument", () =>
+        expect(main('int v[2] = PAIR({1, 2}); printf("%d%d", v[1], ONE((3, 4)));', "#define PAIR(a, b) a, b\n#define ONE(x) x")).toBe("24"));
+    test("skipped text may be anything", () => {
+        for (const s of ["don't", 'an "open string', "float x = 1.5;", "asm { mov a, b", "$ ` \\ @ 3abc 0x 089", "#error Can't", "#if ((\n#elif also (\n#endif", '#include "nothing.h"', "5LL 99999999999"]) expect(main('printf("%d", k);', `#if 0\n${s}\n#endif\nint k = 2;`)).toBe("2");
+        for (const [s, why] of [["int a = 08;", "bad digit"], ["int a = 0x;", "bad number 0x"], ["int a = 'b;", "missing '"], ["int a = 1.5;", "floating point"], ["int a = `;", "unexpected character"], ["int a = 5LL;", "long long"]]) refused("", s).toThrow(why);
+    });
+    test("a backslash joins lines anywhere", () => {
+        expect(main('printf("%d %d", ab, __LINE__); // no \\\n more\n', "#def\\\nine N 1\\\n2\nint a\\\nb = N >\\\n> 1; // one \\\nint ab = 1;")).toBe("6 9");
+        expect(main('printf("a\\\r\nb");')).toBe("ab");
+        expect(main("NOPS printf(\"%d\", 1);", "#define NOPS asm { nop \\\n nop }\n")).toBe("1");
+    });
+    test("#line, _Pragma, #ident, digraphs, __STDC__ and the date", () => {
+        expect(output('int main(void) {\n#line 500 "x.c"\nprintf("%d %s", __LINE__, __FILE__); return 0; }')).toBe("500 x.c");
+        expect(main("printf(\"%d %d %d\", a<:1:>, (int)sizeof(__DATE__), (int)sizeof __TIME__);", '#ident "x"\n_Pragma("once") int a<:2:> = <%1, 2%>;')).toBe("2 12 9");
+        expect(branch("__STDC__ && __STDC_VERSION__ >= 199901L && defined(__LINE__)")).toBe("1");
+        refused("#line 7\nint a = ;").toThrow('unexpected ";"');
+    });
+    test("mistakes in directives", () => {
+        for (const [d, why] of [["#if 1\n#else\n#else\n#endif", "#else after #else"], ["#if 1\n#else\n#elif 1\n#endif", "#elif after #else"], ["#define F(a, a) a", "duplicate macro parameter"], ["#define F(a) #b", "# must be followed"], ["#define F(a) ## a", "## needs"], ["#define F a ##", "## needs"]]) refused(d).toThrow(why);
+    });
+});
+
+describe("declarations", () => {
+    const refused = (d: string, m = "") => expect(() => main(m, d));
+    test("a global or static _Bool with a value", () =>
+        expect(main('static _Bool s = 256; printf("%d%d%d%d%d", a, b, c[1], c[2], s);', "_Bool a = 1, b = !1, c[3] = { 0, 1, 700 };")).toBe("10111"));
+    test("extern in a function, defined later", () => {
+        expect(output('int f(void) { extern int z; return z; } int main(void) { extern int z; z++; printf("%d %d", z, f()); return 0; } int z = 8;')).toBe("9 9");
+        expect(output('int main(void) { extern char v[]; printf("%s", v); return 0; } char v[] = "ok";')).toBe("ok");
+    });
+    test("_Alignof", () => expect(main('printf("%d", _Alignof(int));')).toBe("1"));
+    test("two declarations must agree", () => {
+        for (const d of ["int a; char a;", "extern char *p; int *p;", "int f(int); int f(char *x) { return 0; }", "int f(void); char f(void) { return 0; }", "int f(void) { extern int z; return z; } char z;", "int v[2]; int v[3];"]) refused(d).toThrow("declared with");
+        expect(main('printf("%d", (int)sizeof v + f(1));', "extern int v[]; int v[3]; int v[]; int f(); int f(int x) { return x; } extern const char c; const char c = 1;")).toBe("7");
+    });
+    test("types and names that make no sense", () => {
+        for (const t of ["int char", "long char", "signed unsigned", "short long", "unsigned void", "int int"]) refused(`${t} a;`).toThrow("is not a type");
+        refused("static extern int a;").toThrow("only one of");
+        refused("int f(int a) { int a = 5; return a; }").toThrow("already declared");
+        expect(main('printf("%d", f(1));', "int f(int a) { { int a = 5; return a; } }")).toBe("5");
+    });
+});
+
 describe("initializers", () => {
     const show = (decl: string, expr: string, before = "") => expect(main(`${before} printf("%d %d %d %d", ${expr});`, decl));
     test("a designator inside a member, and what follows it", () => {

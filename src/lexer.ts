@@ -19,8 +19,10 @@ export interface Tok {
     file: string;
     line: number;
     first?: boolean; // first token on its line
+    end?: number; // where that line ends, when it was joined from several
     space?: boolean; // preceded by white space
     hide?: Set<string>; // macros that must not expand this token again
+    bad?: string; // what is wrong with it, if the parser ever gets to see it
 }
 
 export interface LexOptions {
@@ -32,7 +34,44 @@ const ops = [
 ];
 const escapes: Record<string, number> = { n: 10, r: 13, t: 9, "0": 0, a: 7, b: 8, f: 12, v: 11, e: 27, "\\": 92, "'": 39, '"': 34, "?": 63 };
 
-export function tokenize(src: string, file: string, opts: LexOptions = {}): Tok[] {
+const digraphs: Record<string, string> = { "<:": "[", ":>": "]", "<%": "{", "%>": "}", "%:": "#" };
+
+// The value and the type of a number, or what is wrong with it. The text may
+// be any C "preprocessing number", such as 0x, 2x or 1.5e+3.
+function number(s: string): Pick<Tok, "v" | "uns" | "long" | "bad"> {
+    const m = /^(0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+)([uUlL]*)$/.exec(s);
+    if (!m) return { bad: /^(\d+\.|\.\d|\d+[eE])/.test(s) ? "floating point is not supported" : `bad number ${s}` };
+    const d = m[1];
+    const octal = d.length > 1 && /^0\d/.test(d);
+    if (octal && /[89]/.test(d)) return { bad: `bad digit in the octal number ${d}` };
+    const v = octal ? parseInt(d, 8) : Number(d);
+    if (v > 0xffffffff) return { bad: `${d} does not fit in 32 bits` };
+    if (/ll/i.test(m[2])) return { bad: "long long is not supported" };
+    // A decimal constant that does not fit in an int is a long; the
+    // others may also be unsigned.
+    const u = /u/i.test(m[2]);
+    const decimal = d[0] !== "0" && !u;
+    const long = /l/i.test(m[2]) || v > 0xffff || (decimal && v > 0x7fff);
+    return { v, uns: u || v > (long ? 0x7fffffff : 0x7fff), long };
+}
+
+// Text that is skipped by #if or pasted by a macro may hold anything, so a
+// token that makes no sense is only marked as bad.
+export function tokenize(raw: string, file: string, opts: LexOptions = {}): Tok[] {
+    // A backslash at the end of a line joins it with the next one, even inside
+    // a name. Each cut is a place in the joined text and what was removed there.
+    const cuts: { at: number; size: number }[] = [];
+    let src = raw;
+    if (/\\\r?\n/.test(raw)) {
+        let removed = 0;
+        src = raw.replace(/\\\r?\n/g, (m, at: number) => {
+            cuts.push({ at: at - removed, size: m.length });
+            removed += m.length;
+            return "";
+        });
+    }
+    let cut = 0; // the next one
+    let removed = 0; // characters removed by those before it
     const out: Tok[] = [];
     let p = 0;
     let line = 1;
@@ -46,60 +85,43 @@ export function tokenize(src: string, file: string, opts: LexOptions = {}): Tok[
         first = false;
         space = false;
     };
-    const literal = (quote: string): number[] => {
-        const bytes: number[] = [];
-        p++;
-        while (src[p] !== quote) {
-            if (p >= src.length || src[p] === "\n") fail(`missing ${quote}`);
-            if (src[p] === "\\") {
-                p++;
-                if (src[p] === "\n") {
-                    p++;
-                    line++;
-                } else if (src[p] === "x") {
-                    const m = /^[0-9a-fA-F]+/.exec(src.slice(p + 1, p + 3));
-                    if (!m) return fail("bad \\x escape");
-                    bytes.push(parseInt(m[0], 16));
-                    p += 1 + m[0].length;
-                } else if (/[0-7]/.test(src[p])) {
-                    const m = /^[0-7]{1,3}/.exec(src.slice(p, p + 3))!;
-                    bytes.push(parseInt(m[0], 8) & 255);
-                    p += m[0].length;
-                } else {
-                    const e = escapes[src[p]];
-                    if (e === undefined) fail(`unknown escape \\${src[p]}`);
-                    bytes.push(e);
-                    p++;
-                }
+    // The bytes of a string or character constant.
+    const decode = (text: string): { data: number[]; bad?: string } => {
+        const data: number[] = [];
+        for (let n = 0; n < text.length; ) {
+            if (text[n] === "\\") {
+                const m = /^\\(?:x([0-9a-fA-F]{1,2})|([0-7]{1,3})|(.))/.exec(text.slice(n, n + 4))!;
+                const code = m[1] ? parseInt(m[1], 16) : m[2] ? parseInt(m[2], 8) & 255 : escapes[m[3]];
+                if (code === undefined) return { data, bad: m[3] === "x" ? "bad \\x escape" : `unknown escape \\${m[3]}` };
+                data.push(code);
+                n += m[0].length;
                 continue;
             }
-            const c = String.fromCodePoint(src.codePointAt(p)!);
+            const c = String.fromCodePoint(text.codePointAt(n)!);
             const code = encode(c, !!opts.upper);
-            if (code === undefined) fail(`character "${c}" is not in the RK86 character set`);
-            bytes.push(code!);
-            p += c.length;
+            if (code === undefined) return { data, bad: `character "${c}" is not in the RK86 character set` };
+            data.push(code);
+            n += c.length;
         }
-        p++;
-        return bytes;
+        return { data };
     };
 
     while (p < src.length) {
+        for (; cut < cuts.length && cuts[cut].at <= p; cut++) {
+            removed += cuts[cut].size;
+            line++;
+        }
         const c = src[p];
         if (c === "\n") {
+            if (!first && out.at(-1)!.line !== line) out.at(-1)!.end = line;
             p++;
             line++;
             first = true;
-            space = false;
+            space = true;
             continue;
         }
         if (c === " " || c === "\t" || c === "\r" || c === "\f" || c === "\uFEFF") {
             p++;
-            space = true;
-            continue;
-        }
-        if (c === "\\" && /^\\\r?\n/.test(src.slice(p, p + 3))) {
-            p = src.indexOf("\n", p) + 1;
-            line++;
             space = true;
             continue;
         }
@@ -124,69 +146,68 @@ export function tokenize(src: string, file: string, opts: LexOptions = {}): Tok[
             if ((id === "asm" || id === "__asm") && !isDirective) {
                 const open = /^\s*\{/.exec(src.slice(p));
                 if (open) {
-                    const at = line;
-                    let q = p + open[0].length;
+                    // Joined lines stay separate here: one instruction on each.
+                    let q = p + open[0].length + removed;
+                    for (let k = cut; k < cuts.length && cuts[k].at <= p + open[0].length; k++) q += cuts[k].size;
                     const start = q;
                     let depth = 1;
                     let quote = "";
-                    for (; q < src.length; q++) {
-                        const ch = src[q];
+                    for (; q < raw.length; q++) {
+                        const ch = raw[q];
                         if (quote) {
                             if (ch === "\n") quote = "";
                             else if (ch === "\\") q++;
                             else if (ch === quote) quote = "";
-                        } else if (ch === ";" || src.startsWith("//", q)) {
-                            while (q < src.length && src[q] !== "\n") q++;
+                        } else if (ch === ";" || raw.startsWith("//", q)) {
+                            while (q < raw.length && raw[q] !== "\n") q++;
                             q--;
                         } else if (ch === "'" || ch === '"') quote = ch;
+                        else if (ch === "#" && /\n[ \t]*$/.test(raw.slice(Math.max(start, q - 40), q)) && /^#[ \t]*(if|el|endif)/.test(raw.slice(q, q + 40))) break; // not a part of the block
                         else if (ch === "{") depth++;
                         else if (ch === "}" && --depth === 0) break;
                     }
-                    if (depth) fail("asm block is not closed");
-                    for (let k = p; k < q; k++) if (src[k] === "\n") line++;
-                    push({ k: "asm", s: src.slice(start, q) }, at + (open[0].match(/\n/g)?.length ?? 0));
-                    p = q + 1;
+                    if (depth) {
+                        push({ k: "id", s: id, bad: "asm block is not closed" });
+                        continue;
+                    }
+                    const lines = (from: number, to: number) => raw.slice(from, to).split("\n").length - 1;
+                    const at = line + lines(p + removed, start);
+                    line = at + lines(start, q);
+                    push({ k: "asm", s: raw.slice(start, q).replace(/\\\r?\n/g, "\n") }, at);
+                    for (; cut < cuts.length && cuts[cut].at + removed < q; cut++) removed += cuts[cut].size;
+                    p = q + 1 - removed;
                     continue;
                 }
             }
             push({ k: "id", s: id });
             continue;
         }
-        m = /^(0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+)([uUlL]*)/.exec(src.slice(p, p + 64));
+        m = /^\.?\d(?:[\w.]|(?<=^[\d.]+[eE])[-+])*/.exec(src.slice(p, p + 128));
         if (m) {
-            const after = src[p + m[0].length];
-            if (after && /[\w.]/.test(after)) fail(after === "." ? "floating point is not supported" : `bad number ${m[0]}${after}`);
-            const d = m[1];
-            const v = /^0[xXbB]/.test(d) ? Number(d) : d.length > 1 && d[0] === "0" ? parseInt(d, 8) : parseInt(d, 10);
-            if (v > 0xffffffff) fail(`${d} does not fit in 32 bits`);
-            if (/ll/i.test(m[2])) fail("long long is not supported");
-            // A decimal constant that does not fit in an int is a long; the
-            // others may also be unsigned.
-            const u = /u/i.test(m[2]);
-            const decimal = d[0] !== "0" && !u;
-            const long = /l/i.test(m[2]) || v > 0xffff || (decimal && v > 0x7fff);
             p += m[0].length;
-            push({ k: "num", s: m[0], v, uns: u || v > (long ? 0x7fffffff : 0x7fff), long });
+            push({ k: "num", s: m[0], ...number(m[0]) });
             continue;
         }
-        if (c === '"') {
-            const at = p;
-            const start = line;
-            const data = literal('"');
-            push({ k: "str", s: src.slice(at, p), data }, start);
+        if (c === '"' || c === "'") {
+            const end = src.indexOf("\n", p) < 0 ? src.length : src.indexOf("\n", p);
+            let q = p + 1;
+            while (q < end && src[q] !== c) q += src[q] === "\\" ? 2 : 1;
+            if (q >= end) {
+                push({ k: "op", s: src.slice(p, end), bad: `missing ${c}` });
+                p = end;
+                continue;
+            }
+            const { data, bad } = decode(src.slice(p + 1, q));
+            const s = src.slice(p, ++q);
+            p = q;
+            if (c === '"') push({ k: "str", s, data, bad });
+            else push({ k: "chr", s, v: data[0], bad: bad ?? (data.length === 1 ? undefined : "a character constant must hold one character") });
             continue;
         }
-        if (c === "'") {
-            const at = p;
-            const data = literal("'");
-            if (data.length !== 1) fail("a character constant must hold one character");
-            push({ k: "chr", s: src.slice(at, p), v: data[0] });
-            continue;
-        }
-        const op = ops.find((o) => src.startsWith(o, p)) ?? c;
-        if (!/^[-+*\/%&|^~!<>=?:;,.()\[\]{}#@]/.test(op)) fail(`unexpected character "${c}"`);
+        const two = src.slice(p, p + 2);
+        const op = ops.find((o) => src.startsWith(o, p)) ?? (two in digraphs ? two : String.fromCodePoint(src.codePointAt(p)!));
         p += op.length;
-        push({ k: "op", s: op });
+        push({ k: "op", s: digraphs[op] ?? op, bad: /^[-+*\/%&|^~!<>=?:;,.()\[\]{}#@]/.test(op) ? undefined : `unexpected character "${op}"` });
     }
     return out;
 }

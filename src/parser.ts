@@ -1,6 +1,6 @@
 // Recursive-descent C parser. Produces typed, folded trees (see ast.ts).
 import {
-    BOOL, I8, INT, LONG, U8, UINT, ULONG, VOID, binary, cmp, conv, isLong, isScalar, isSigned, lnot, num, ptr, range as rangeOf, sizeOf, typeName, wrap, type BinOp, type CType,
+    BOOL, I8, INT, LONG, U8, UINT, ULONG, VOID, binary, cmp, compatible, conv, isLong, isScalar, isSigned, lnot, num, ptr, range as rangeOf, sizeOf, typeName, wrap, type BinOp, type CType,
     type CmpOp, type DataItem, type Expr, type Field, type FuncDef, type FuncType, type Param, type Stmt, type Sym,
 } from "./ast.ts";
 import { BC, placeMask } from "./ins.ts";
@@ -85,6 +85,7 @@ export class Parser {
     private loops = 0;
     private unique = 0;
     private clock = 0;
+    private externs = new Map<string, Sym>(); // declared only inside functions so far
     private gotos: { name: string; at: Tok }[] = [];
     private userLabels = new Set<string>();
     private literals = new Set<Sym>(); // the objects of compound literals in functions
@@ -214,11 +215,17 @@ export class Parser {
             }
             this.p++;
         }
+        if (+!!spec.typedef + +!!spec.static + +!!spec.extern > 1) this.fail("only one of typedef, static and extern can be used", start);
         if (words.length) {
             if (base) this.fail("conflicting types", start);
             const has = (w: string) => words.includes(w);
             if (has("float") || has("double")) this.fail("floating point is not supported", start);
             if (words.filter((w) => w === "long").length > 1) this.fail("long long is not supported", start);
+            const kinds = words.filter((w) => ["void", "_Bool", "char", "int"].includes(w));
+            const sizes = words.filter((w) => w === "short" || w === "long");
+            const signs = words.filter((w) => w === "signed" || w === "unsigned");
+            const plain = has("void") || has("_Bool");
+            if (kinds.length > 1 || sizes.length > 1 || signs.length > 1 || (sizes.length && (plain || has("char"))) || (signs.length && plain)) this.fail(`${words.join(" ")} is not a type`, start);
             if (has("void")) base = VOID;
             else if (has("_Bool")) base = BOOL;
             else if (has("char")) base = has("signed") ? I8 : U8;
@@ -312,7 +319,7 @@ export class Parser {
 
     private declare(s: Sym, at: Tok): Sym {
         const scope = this.scopes.at(-1)!;
-        if (scope.names.has(s.name)) this.fail(`${s.name} is already declared`, at);
+        if (scope.names.has(s.name) || this.hidesParam(s.name)) this.fail(`${s.name} is already declared`, at);
         scope.names.set(s.name, s);
         scope.syms.push(s);
         return s;
@@ -480,6 +487,7 @@ export class Parser {
             if (old.kind !== "func") this.fail(`${d.name} is already declared`, d.at);
             const o = old.t as FuncType;
             if (!o.old && !t.old && (o.params.length !== t.params.length || o.params.some((p, n) => sizeOf(p.t) !== sizeOf(t.params[n].t)))) this.fail(`${d.name} was declared with other parameters`, d.at);
+            if (!compatible(o, t)) this.fail(`${d.name} was declared with another type`, d.at);
             // Keep register assignments and attributes from the prototype.
             old.t = {
                 ...t,
@@ -532,11 +540,37 @@ export class Parser {
         return this.declare(s, at);
     }
 
+    // extern inside a function: the variable may be defined later in the file.
+    private externVar(d: Decl) {
+        const scope = this.scopes.at(-1)!;
+        let s = this.scopes[0].names.get(d.name) ?? this.externs.get(d.name);
+        if (!s) {
+            s = { name: d.name, asm: this.asmName("_" + d.name), kind: "var", t: d.t };
+            this.externs.set(d.name, s);
+            this.globals.push(s);
+        } else if (s.kind !== "var" || !compatible(s.t, d.t)) this.fail(`${d.name} was declared with another type`, d.at);
+        if (this.hidesParam(d.name) || (scope.names.has(d.name) && scope.names.get(d.name) !== s)) this.fail(`${d.name} is already declared`, d.at);
+        scope.names.set(d.name, s);
+    }
+
+    // The body of a function and its parameters are one scope in C.
+    private hidesParam(name: string): boolean {
+        return this.scopes.length === 3 && !!this.scopes[1].names.get(name)?.param;
+    }
+
     private globalVar(spec: Spec, d: Decl, local = false): Sym {
         const scope = this.scopes.at(-1)!;
         let s = scope.names.get(d.name);
+        if (local && this.hidesParam(d.name)) this.fail(`${d.name} is already declared`, d.at);
+        if (!s && !local && this.externs.has(d.name)) {
+            s = this.externs.get(d.name)!;
+            s.at = d.attrs.at;
+            s.align = d.attrs.align;
+            scope.names.set(d.name, s);
+        }
         if (s) {
             if (s.kind !== "var" || local) this.fail(`${d.name} is already declared`, d.at);
+            if (!compatible(s.t, d.t)) this.fail(`${d.name} was declared with another type`, d.at);
             if (sizeOf(s.t) !== sizeOf(d.t) && s.t.k === "arr" && s.t.n < 0) s.t = d.t;
         } else {
             const name = local ? `_${this.fn!.sym.name}__${d.name}` : "_" + d.name;
@@ -566,6 +600,7 @@ export class Parser {
         if (x.k === "num") return [{ off, size, n: x.v }];
         let a: Expr = x;
         while (a.k === "cast") a = a.e;
+        if (a.k === "num") return [{ off, size, n: a.v }]; // a _Bool
         if (a.k === "addr" && size === 2) {
             if (a.s.local) this.fail("the address of a local variable is not a constant", at);
             if (a.s.kind === "func") a.s.addressTaken = true;
@@ -742,7 +777,7 @@ export class Parser {
                 continue;
             }
             if (spec.static || spec.extern || d.attrs.at !== undefined) {
-                if (spec.extern && this.scopes[0].names.has(d.name)) this.scopes.at(-1)!.names.set(d.name, this.scopes[0].names.get(d.name)!);
+                if (spec.extern && d.attrs.at === undefined) this.externVar(d);
                 else this.globalVar(spec, d, true);
                 continue;
             }
@@ -1262,6 +1297,13 @@ export class Parser {
             } else t = this.unary().t;
             if (t.k === "void" || t.k === "func" || (t.k === "arr" && t.n < 0) || (t.k === "struct" && !t.tag.fields)) this.fail(`the size of ${typeName(t)} is not known`, at);
             return num(sizeOf(t), UINT);
+        }
+        // nothing needs an even address here
+        if (at.k === "id" && at.s === "_Alignof" && this.is("(", 1) && this.startsType(2)) {
+            this.p += 2;
+            this.typeNameHere();
+            this.expect(")");
+            return num(1, UINT);
         }
         return this.postfix();
     }

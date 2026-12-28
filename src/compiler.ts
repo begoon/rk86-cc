@@ -219,6 +219,8 @@ export function compile(source: string, file: string, opts: Options = {}): Outpu
     const stack = opts.stack ?? 0x7600;
     const pp = new Preprocessor(opts.reader ?? { read: () => undefined }, { upper: opts.upper });
     pp.define("__RK86__");
+    pp.define("__STDC__");
+    pp.define("__STDC_VERSION__", "199901L");
     for (const [k, v] of Object.entries(opts.defines ?? {})) pp.define(k, v);
     const parser = new Parser(pp.run(source, file), (t) => pp.expand(t));
     const unit = parser.parse();

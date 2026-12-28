@@ -46,6 +46,19 @@ export const isScalar = (t: CType) => t.k === "int" || t.k === "ptr";
 export const isLong = (t: CType) => t.k === "int" && t.size === 4;
 export const isSigned = (t: CType) => t.k === "int" && t.signed;
 
+// Can one object or function be declared with both types? Qualifiers do not count.
+export function compatible(a: CType, b: CType): boolean {
+    if (a.k === "int" && b.k === "int") return a.size === b.size && a.signed === b.signed && !a.bool === !b.bool;
+    if (a.k === "ptr" && b.k === "ptr") return compatible(a.to, b.to);
+    if (a.k === "arr" && b.k === "arr") return compatible(a.of, b.of) && (a.n < 0 || b.n < 0 || a.n === b.n);
+    if (a.k === "struct" && b.k === "struct") return a.tag === b.tag;
+    if (a.k === "func" && b.k === "func") {
+        if (!compatible(a.ret, b.ret)) return false;
+        return !!a.old || !!b.old || (!a.variadic === !b.variadic && a.params.length === b.params.length && a.params.every((p, n) => compatible(p.t, b.params[n].t)));
+    }
+    return a.k === b.k;
+}
+
 export function typeName(t: CType): string {
     switch (t.k) {
         case "void": return "void";
