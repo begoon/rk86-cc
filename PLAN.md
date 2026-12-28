@@ -121,6 +121,9 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 - The random programs never compared a pointer with an array. Now they do, and the old compiler fails on every one of them.
 - `while` loops that index arrays stay as they are. Treating them as `for` loops changes nothing in Tally and Lantern, and rewriting them by hand with pointers gives 0.65% and 0.01%.
 
+## 22. Release 0.5.1 (done)
+- What landed since 0.5.0: comparing a pointer with an array is fixed, and variables never needed together share registers. No change to the language.
+
 ## Not planned
 - `long long`, `float`, and other machines: large, and of little use on the RK86.
 
