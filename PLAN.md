@@ -130,6 +130,9 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 - Each bug, put back alone, is noticed within 150 small programs.
 - Left to unit tests: inline assembler, register parameters, the preprocessor and rarer syntax.
 
+## 24. Release 0.5.2 (done)
+- What landed since 0.5.1: the three fixes above. No change to the language.
+
 ## Not planned
 - `long long`, `float`, and other machines: large, and of little use on the RK86.
 
