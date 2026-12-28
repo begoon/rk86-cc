@@ -1,6 +1,7 @@
 // Differential fuzzer: random programs go through this compiler and through
 // the host's C compiler (with 16-bit arithmetic spelled out), and must print
-// the same. Programs with odd seeds also use 32-bit integers.   bun test/fuzz.ts [count] [seed]
+// the same. Programs with odd seeds also use 32-bit integers; every third one is
+// small, about one or two subjects.   bun test/fuzz.ts [count] [seed]
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +13,7 @@ interface E { rk: string; host: string; t: W }
 const isLong = (t: T) => t === "long" || t === "unsigned long";
 interface V { name: string; t: T; ro?: boolean; host?: string }
 
-function generate(seed: number, wide: boolean): { rk: string; host: string } {
+function generate(seed: number, wide: boolean, small: boolean): { rk: string; host: string } {
     let state = (seed * 2654435761 + 12345) >>> 0;
     const rnd = (n: number) => {
         state ^= state << 13; state >>>= 0;
@@ -492,6 +493,15 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
 #define P(x) printf("%u ", (unsigned)(u16)(x))
 `;
     rk += `#include <stdio.h>\n#define P(x) printf("%u ", (unsigned)(x))\n#define L(x) printf("%ld ", (long)(x))\n`;
+    // A line for both compilers: @int@ is the type's name for each of them.
+    const line = (x: string) => both(x.replace(/@(.*?)@/g, "$1"), x.replace(/@(.*?)@/g, (_, t: T) => H[t]));
+    if (small) {
+        const subjects = [aligned, library, pointers, conditions, special, formats, places];
+        const chosen = rnd(3) ? [pick(subjects), pick(subjects)].slice(0, 1 + rnd(2)) : [pick(subjects), pick(subjects), pick(subjects)];
+        const calls = [...new Set(chosen)].map((f) => (f(), f.name));
+        both(`void main() { ${calls.map((f) => `${f}();`).join(" ")} P(12345); }`, `int main() { ${calls.map((f) => `${f}();`).join(" ")} P(12345); return 0; }`);
+        return { rk, host };
+    }
     both(`struct S { ${shape.map(([m, t]) => `${t} ${m}; `).join("")}};`, `struct S { ${shape.map(([m, t]) => `${H[t]} ${m}; `).join("")}};`);
     const print = (t: T) => (isLong(t) ? "L" : "P");
     both("struct S gs, sa[4], *gp = &sa[1];");
@@ -504,11 +514,17 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
         "int va_rec(char d, ...) { va_list ap; int x; int t[2]; va_start(ap, d); x = va_arg(ap, int); t[0] = x; t[1] = d; if (d) x = (x ^ d) + va_rec(d - 1, x + 7, x ^ 77); return x - va_arg(ap, int) + t[0] * t[1]; }",
         "i16 va_rec(u8 d, ...) { va_list ap; i16 x; i16 t[2]; va_start(ap, d); x = va_arg(ap, int); t[0] = x; t[1] = d; if (d) x = (x ^ d) + va_rec(d - 1, (i16)(x + 7), (i16)(x ^ 77)); return x - (i16)va_arg(ap, int) + t[0] * t[1]; }",
     );
+    const placed: string[] = [];
     for (let n = 0; n < 5; n++) {
         const t = pick(types);
         const v = rnd(120);
         globals.push({ name: `g${n}`, t });
-        decl("", t, `g${n}${rnd(2) ? ` = ${v}` : ""};`);
+        const kind = rnd(8);
+        const q = kind < 2 ? "volatile " : "";
+        // above the stack, below the monitor
+        // and not cleared at the start
+        if (kind === 1 || kind === 2) placed.push(`g${n}`), both(`${q}${t} g${n} __at(${0xf100 + n * 16});`, `${q}${H[t]} g${n};`);
+        else decl(q, t, `g${n}${rnd(2) ? ` = ${v}` : ""};`);
     }
     for (let n = 0; n < 3; n++) {
         const t = pick(types);
@@ -633,6 +649,7 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
     }
     both("void main() {", "int main() {");
     scope = [];
+    for (const g of placed) both(`  ${g} = ${rnd(120)};`);
     both("  struct S ms = sa[2];");
     structs = ["ms"];
     for (let k = 0; k < 4; k++) {
@@ -901,7 +918,6 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
     // registers, and a value may survive only along a goto, a continue, a case or
     // an assignment that does not always happen.
     function lives() {
-        const line = (x: string) => both(x.replace(/@(.*?)@/g, "$1"), x.replace(/@(.*?)@/g, (_, t: T) => H[t]));
         line("@unsigned@ seen; @char@ left; @unsigned@ note(@int@ v) { seen = (@unsigned@)(seen * 31 + v); return seen & 7; }");
         const count = 4;
         for (let f = 0; f < count; f++) {
@@ -1002,9 +1018,195 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
     // Arrays indexed by loop counters: every kind of counter and limit, rows,
     // fields, several arrays at once; limits, pointers and counters that change
     // on the way, counters used after the loop, bytes that wrap around.
+    // Arrays at round addresses: the gaps before them, the variables around
+    // them and the constants in front of all that must stay whole.
+    function aligned() {
+        // Often alone: just around 256 bytes the start-up code changes.
+        const list = Array.from({ length: pick([1, 1, 1, 2, 3]) }, (_, k) => {
+            const t = pick(["char", "char", "int"] as const);
+            return { name: `al${k}`, t, n: pick([1, 5, 16, 100, 128, 200, 250, 256, 256, 1 + rnd(300)]), a: pick([0, 2, 16, 64, 128, 256, 256]), init: rnd(5) === 0 };
+        });
+        for (const x of list) {
+            const rest = `[${x.n}]`;
+            const init = x.init ? " = { 9 }" : "";
+            both(`${x.t} ${x.name}${rest}${x.a ? ` __align(${x.a})` : ""}${init};`, `${H[x.t]} ${x.name}${rest}${init};`);
+        }
+        const more = rnd(2) === 0;
+        if (more) line("@unsigned@ before[3];");
+        line("@unsigned@ around = 777; const @char@ fixed[] = { 3, 1, 4 };");
+        line("void aligned(void) { @unsigned@ k, sum;");
+        for (const x of list) {
+            line(`  sum = 0; for (k = 0; k < ${x.n}; k++) { sum += ${x.name}[k]; ${x.name}[k] = k * ${1 + rnd(9)} + around; } P(sum);`);
+            if (x.n <= 256) line(`  { @char@ i = 0; sum = 0; do sum = sum * 3 + ${x.name}[i]; while (++i != ${x.n & 255}); P(sum); ${x.name}[(@char@)(${rnd(x.n)})] ^= 0x55; }`);
+            line(`  sum = 0; for (k = ${x.n}; k--; ) sum = sum * 5 + ${x.name}[k]; P(sum);`);
+            if (x.a) both(`  P((unsigned)${x.name} % ${x.a});`, "  P(0);");
+        }
+        if (more) line("  before[2] = around; P(before[0] + before[1] + before[2]);");
+        line("  P(fixed[0] * 100 + fixed[1] * 10 + fixed[2]); }");
+    }
+
+    // string.h, ctype.h, stdlib.h.
+    function library() {
+        both("#include <string.h>\n#include <stdlib.h>\n#include <ctype.h>");
+        host += "char *itoa(int n, char *to) { sprintf(to, \"%d\", n); return to; }\nchar *utoa(unsigned n, char *to) { sprintf(to, \"%u\", n); return to; }\n";
+        const word = () => Array.from({ length: rnd(7) }, () => pick(["a", "b", "ab", "c", " ", ","])).join("");
+        both(`char *words[6] = { ${Array.from({ length: 6 }, () => `"${word()}"`).join(", ")} }; char out[60];`);
+        line("#define SIGN(x) (((x) > 0) - ((x) < 0))\n#define AT(p, s) P((p) ? (@int@)((p) - (s)) : -1)");
+        line("@int@ up(const void *x, const void *y) { @int@ a = *(const @int@ *)x, b = *(const @int@ *)y; return a < b ? -1 : a > b; }");
+        line("@int@ down(const void *x, const void *y) { return -up(x, y); }");
+        host = host.replace("i16 up(", "int up(").replace("i16 down(", "int down(");
+        line("void library(void) { @char@ i, j; char *s, *t;");
+        const w = () => pick(["words[i]", "words[j]", "words[(i + j) % 6]", `"${word()}"`]);
+        const text = () => `${pick(["", " ", "\\t", "\\n "])}${pick(["", "", "-", "+", "+-"])}${pick(["", "0", "0x", "00", "1"])}${pick(["", "7", "12", "345", "zz", "1f", "FA", "9z"])}${pick(["", " ", "x", "-1", ".5"])}`;
+        const ops: (() => string)[] = [
+            () => `P(SIGN(strcmp(s, t)));`, () => `P(SIGN(strncmp(s, t, ${rnd(6)})));`, () => `P(strlen(s) + strlen(t) * 10);`,
+            () => `{ char *r = strchr(s, ${pick(["'a'", "'b'", "0", "' '"])}); AT(r, s); }`, () => `{ char *r = strrchr(s, ${pick(["'a'", "'b'", "0"])}); AT(r, s); }`,
+            () => "{ char *r = strstr(s, t); AT(r, s); }", () => "{ char *r = strpbrk(s, t); AT(r, s); }", () => "P(strspn(s, t)); P(strcspn(s, t));",
+            () => `strcpy(out, s); strcat(out, t); strncat(out, s, ${rnd(5)}); printf("<%s> ", out);`,
+            () => `memset(out, '#', 20); strncpy(out + 1, s, ${rnd(9)}); out[20] = 0; { @char@ k; for (k = 0; k < 20; k++) P(out[k]); }`,
+            () => `{ @char@ k; for (k = 0; k < 30; k++) out[k] = k + 65; out[30] = 0; ${pick(["memmove", "memmove"])}(out + ${rnd(12)}, out + ${rnd(12)}, ${rnd(15)}); memcpy(out + 28, s, 1); out[29] = 0; printf("%s ", out); P(SIGN(memcmp(out, out + ${rnd(9)}, ${rnd(9)}))); }`,
+            () => `{ char *r = memchr(s, ${pick(["'a'", "'c'", "0"])}, strlen(s) + 1); AT(r, s); }`,
+            () => `P(atoi("${text()}"));`, () => `L(atol("${text()}"));`,
+            () => `{ const char *n = "${text()}"; char *e; L(strtol(n, &e, ${pick([0, 10, 16, 8, 2, 36])})); P(e - n); }`,
+            () => `printf("%s ", ${pick(["itoa", "utoa"])}(${pick(["i * 1000", "0", "j", "32767"])}, out));`,
+            () => `strcpy(out, s); strcat(out, ",x a"); { char *r; for (r = strtok(out, ${pick(['","', '", "', '"a"'])}); r; r = strtok(0, ", ")) printf("[%s] ", r); }`,
+            () => `{ @int@ c; for (c = 0; c < 128; c += ${1 + rnd(5)}) P(${pick(["!!isalpha", "!!isdigit", "!!isalnum", "!!isspace", "!!ispunct", "!!isupper", "!!islower", "!!isxdigit", "!!iscntrl", "!!isprint", "!!isgraph", "toupper", "tolower"])}(c)); }`,
+            () => {
+                const n = 1 + rnd(12);
+                return `{ @int@ v[12] = { ${Array.from({ length: 12 }, () => rnd(2) ? rnd(20) - 9 : rnd(65536) - 32768).join(", ")} }; @char@ k; @int@ key = v[${rnd(n)}], *f; qsort(v, ${n}, sizeof v[0], ${pick(["up", "up", "down"])}); for (k = 0; k < 12; k++) P(v[k]); qsort(v, ${n}, sizeof v[0], up); f = bsearch(&key, v, ${n}, sizeof v[0], up); P(f && *f == key); key = 12000; f = bsearch(&key, v, ${n}, sizeof v[0], up); P(f && *f == key); }`;
+            },
+            () => {
+                const n = 2 + rnd(5);
+                const steps = Array.from({ length: 6 + rnd(8) }, () => {
+                    const k = rnd(n);
+                    const size = 1 + rnd(60);
+                    return pick([`free(m[${k}]); m[${k}] = malloc(z[${k}] = ${size}); memset(m[${k}], ${rnd(99)}, ${size});`, `free(m[${k}]); m[${k}] = 0; z[${k}] = 0;`,
+                        `m[${k}] = realloc(m[${k}], ${size}); if (z[${k}] < ${size}) memset(m[${k}] + z[${k}], ${rnd(99)}, ${size} - z[${k}]); z[${k}] = ${size};`, `if (!m[${k}]) { m[${k}] = calloc(${1 + rnd(6)}, 5); z[${k}] = 5; }`]);
+                });
+                return `{ @char@ *m[${n}] = { 0 }, z[${n}] = { 0 }, k, q; ${steps.join(" ")} for (k = 0; k < ${n}; k++) { @unsigned@ sum = 0; for (q = 0; q < z[k]; q++) sum = sum * 3 + m[k][q]; P(sum); free(m[k]); } }`;
+            },
+        ];
+        for (let k = 3 + rnd(5); k > 0; k--) {
+            const op = pick(ops)();
+            // the slow ones run once
+            line(op.length > 260 || op.includes("isa") ? `  i = ${rnd(6)}; j = ${rnd(6)}; s = ${w()}; t = ${w()}; ${op}` : `  for (i = ${rnd(3)}; i < 6; i += 2) for (j = 0; j < 6; j++) { s = ${w()}; t = ${w()}; ${op} }`);
+        }
+        line("}");
+    }
+
+    // Pointers that may be null, pointers to pointers, lists.
+    function pointers() {
+        line("@char@ buf[8] = { 5, 0, 7, 1, 0, 9, 2, 4 }; @char@ *gp, *ps[2]; struct Node { struct Node *next; @int@ v; @char@ t[2]; } pool[6], *top, *two[2];");
+        line("#define WHERE(p) P((p) ? (@int@)((p) - buf) : -1)");
+        const args = () => pick(["p", "gp", "*pp", "ps[1]", "0", "buf + 3", "&buf[n & 7]"]);
+        line(`@char@ *first(@char@ *p, @char@ *q) { return ${pick(["p ? p : q", "!p ? q : p", "p && *p ? p : q", "p == q ? 0 : p", "p && q ? (p < q ? p : q) : 0"])}; }`);
+        line(`void move(@char@ **p) { if (*p${pick(["", " && **p"])}) { ${pick(["if (*p < buf + 7) ++*p;", "if (*p > buf) (*p)--;", "*p = 0;", "**p += 3;"])} } ${pick(["", "else *p = buf + 2;", "else if (!*p) *p = &buf[6];"])} }`);
+        line("struct Node *find(@int@ v) { struct Node *n = top; while (n && n->v != v) n = n->next; return n; }");
+        line("void drop(@int@ v) { struct Node **p = &top; while (*p) if ((*p)->v == v) *p = (*p)->next; else p = &(*p)->next; }");
+        line("void turn(void) { struct Node *done = 0, *n; while ((n = top)) { top = n->next; n->next = done; done = n; } top = done; }");
+        line("void pointers(void) { @char@ n, *p = buf, *q = 0, **pp = &p; struct Node *k;");
+        line("  for (n = 0; n < 6; n++) { pool[n].v = n % 4; pool[n].t[1] = n * 3; pool[n].next = top; top = &pool[n]; }");
+        const v = () => pick(["p", "q", "gp", "(*pp)", "ps[n & 1]"]);
+        const test = () => pick([() => v(), () => `!${v()}`, () => `${v()} == ${v()}`, () => `${v()} != buf`, () => `${v()} == 0`, () => `(${v()} && ${v()})`, () => `(${v()} || !${v()})`, () => `first(${args()}, ${args()})`, () => { const x = v(); return `(${x} && *${x})`; }, () => { const x = v(); return `(!${x} || !*${x})`; }, () => "top->next", () => "find(n)"])();
+        const steps: (() => string)[] = [
+            () => `${v()} = ${args()};`, () => `${v()} = first(${args()}, ${args()});`, () => `${v()} = ${test()} ? ${args()} : ${args()};`, () => `pp = ${pick(["&p", "&q", "&gp", "&ps[n & 1]", "ps"])};`,
+            () => `move(${pick(["&p", "&gp", "pp", "ps + 1", "&q"])});`, () => { const x = v(); return `if (${x} && ${x} < buf + 7) ${pick([`${x}++`, `++${x}`, `P(*${x}++)`.replace("*(", "("), `P(*++${x})`])};`; },
+            () => { const x = v(); return `if (${x} > buf) ${pick([`--${x}`, `P(*--${x})`, `P(${x}[-1])`, `${x}[-1]++`])};`; }, () => { const x = v(); return `if (${x}) ${pick([`*${x} += n`, `P(*${x})`, `(*${x})++`, `*${x} = !*${x}`])};`; },
+            () => `if (${test()}) ${v()} = ${args()}; else P(${rnd(9)});`, () => `P(!!(${test()}));`, () => `P((${test()}) ? ${rnd(99)} : ${rnd(99)});`,
+            () => "k = find(n); P(k ? k->t[1] : 99);", () => "k = find(n & 1); if (k && k->next) P(k->next->v);", () => `if (n == ${rnd(5)}) drop(${rnd(4)});`, () => "if (n & 1) turn();",
+            () => "two[n & 1] = top; if (two[0] && two[1]) P(two[0] == two[1]);",
+        ];
+        for (let g = 1 + rnd(3); g > 0; g--) {
+            line("  for (n = 0; n < 5; n++) {");
+            for (let j = 2 + rnd(5); j > 0; j--) line(`    ${pick(steps)()}`);
+            line("    if (!top) { top = pool; pool[0].next = 0; } }");
+            line("  WHERE(p); WHERE(q); WHERE(gp); WHERE(ps[0]); WHERE(ps[1]); for (k = top; k; k = k->next) P(k->v * 10 + (k - pool));");
+        }
+        line("  for (n = 0; n < 8; n++) P(buf[n]); }");
+    }
+
+    // What && || ! ?: do with calls, bytes, words and pointers.
+    function conditions() {
+        const locals = ["a", "b", "u", "s", "gc", "gi"];
+        line("@char@ gc; @int@ gi; @unsigned@ log; @char@ cell = 3;");
+        line("@char@ tc(@char@ x) { log = log * 3 + x; return x & 3; } @int@ ti(@int@ x) { log = log * 5 + x; return x < 2 ? x - 1 : 0; } @char@ *tp(@char@ x) { log = log * 7 + x; return x & 1 ? &cell : 0; }");
+        const atom = (): string => pick([() => pick(locals), () => pick(locals), () => "p", () => "*p", () => `tc(${pick(locals)})`, () => `ti(${rnd(4)})`, () => `tp(${pick(["a", "gc"])})`, () => `(@int@)${pick(locals)} ${pick(["==", "!=", "<", ">", "<=", ">="])} ${rnd(5) - 1}`, () => `${pick(["a", "s", "b"])} & ${pick([1, 2, 128, 256])}`, () => `${rnd(2)}`, () => `(gc = ${pick(["a", "0", "2"])})`])();
+        const truth = (d: number): string => (d === 0 ? (rnd(3) ? atom() : `!(${atom()})`) : pick([() => `(${truth(d - 1)}) && (${truth(d - 1)})`, () => `(${truth(d - 1)}) || (${truth(d - 1)})`, () => `!(${truth(d - 1)})`, () => `(${truth(d - 1)}) ? (${truth(0)}) != 0 : (${truth(0)}) != 0`, () => `(${truth(d - 1)}) == 0`.replace(/^\((.*)\) == 0$/, "!($1) == 0"), () => truth(0)])());
+        const number = (d: number): string => (d === 0 ? pick([pick(["a", "b", "s", "gi"]), `${rnd(300) - 100}`, "(@int@)u"]) : `((${truth(1)}) ? ${number(rnd(2) ? d - 1 : 0)} : ${number(d - 1)})`);
+        for (let f = 0; f < 3; f++) {
+            line(`@int@ check${f}(@char@ a, @int@ b, @unsigned@ u, @char@ *p) { @signed char@ s = b; @char@ fuel = 4; @int@ r = 0;`);
+            for (let k = 2 + rnd(4); k > 0; k--)
+                line("  " + pick([
+                    () => `if (${truth(2)}) r += ${1 + rnd(99)};`, () => `if (${truth(2)}) r ^= ${1 + rnd(99)}; else gi++;`, () => `r += ${number(2)};`, () => `gc = ${truth(2)};`,
+                    () => `while (fuel && (${truth(1)})) { fuel--; r += 3; ${rnd(2) ? "a >>= 1;" : ""} }`, () => `do r++; while (fuel-- && (${truth(1)}));`, () => `if (${truth(1)}) return r + ${rnd(50)};`,
+                    () => `(${truth(1)}) ? (void)(r += 5) : (void)(gi = b);`, () => `(${truth(1)}) && (r += ${rnd(9)});`, () => `r = r * 2 + !(${truth(1)});`, () => `p = (${truth(1)}) ? &cell : p;`,
+                ])());
+            line(`  return ${rnd(2) ? "r" : `(${truth(1)}) ? r : gi`}; }`);
+        }
+        line("void conditions(void) { @char@ a; @int@ b; @char@ zero = 0;");
+        line("  for (a = 0; a < 3; a++) for (b = -257; b < 300; b += 128) {");
+        for (let f = 0; f < 3; f++) line(`    P(check${f}(a * ${pick([1, 1, 77])}, b, ${pick(["0", "a", "40000", "(@unsigned@)b"])}, ${pick(["&zero", "&cell", "a & 1 ? &cell : &zero"])}));`);
+        line("    P(log); P(gc); P(gi); } }");
+    }
+
+    // volatile, fixed addresses, _Bool, enums and unions.
+    function special() {
+        const c = pick(["char", "signed char"] as const);
+        const w = pick(["int", "unsigned"] as const);
+        line("union Mix { @char@ b[4]; @unsigned@ w; @int@ i; struct { @char@ lo, hi; } h; }; enum Shade { DARK, GREY = 7, LIGHT = 200 }; enum Side { LEFT = -1, MID, RIGHT };");
+        line(`volatile @${c}@ vc; volatile @${w}@ vw, va[3]; _Bool gb, ba[3]; enum Shade shade; enum Side side; union Mix mix; struct { volatile @char@ s; _Bool on; @int@ n; union { @unsigned@ all; @char@ part[2]; }; } rec;`);
+        both(`${c} fc __at(${0xf200}); ${w} fw __at(${0xf210}); char fa[4] __at(${0xf220}); volatile char fv __at(${0xf230}); union Mix fm __at(${0xf240});`, `${H[c]} fc; ${H[w]} fw; u8 fa[4]; volatile u8 fv; union Mix fm;`);
+        line("_Bool truth(@int@ x) { return x; } _Bool flip(_Bool b) { return !b; } union Mix swap(union Mix m) { @char@ t = m.h.lo; m.h.lo = m.h.hi; m.b[1] = t; return m; }");
+        const words = ["vw", "va[n % 3]", "fw", "mix.w", "mix.i", "fm.i", "rec.n", "rec.all", "lw"];
+        const bytes = ["vc", "fc", "fa[n & 3]", "fv", "mix.b[n & 1]", "mix.h.hi", "fm.h.lo", "rec.s", "rec.part[1]", "lv"];
+        const flags = ["gb", "ba[n % 3]", "rec.on", "lb"];
+        const any = () => pick([...words, ...bytes, ...flags, "shade", "side", "n"]);
+        const value = () => (rnd(3) ? pick([any(), any(), `${rnd(600) - 200}`]) : `(@int@)(${any()} ${pick(["+", "-", "^", "&", "|"])} ${any()})`);
+        const test = () => pick([() => `(@int@)${any()} ${pick(["==", "!=", "<", ">"])} ${rnd(40) - 5}`, () => pick([...flags, ...bytes, ...words]), () => `!${pick([...flags, ...bytes])}`, () => `${pick(flags)} && ${pick(flags)}`, () => `shade ${pick(["==", "!=", ">"])} ${pick(["GREY", "LIGHT"])}`, () => `side ${pick(["==", "<", ">"])} ${pick(["LEFT", "MID", "RIGHT"])}`])();
+        const steps: (() => string)[] = [
+            () => `${pick([...words, ...bytes])} = ${value()};`, () => `${pick([...words, ...bytes])} ${pick(["+=", "-=", "^=", "|=", "&="])} ${value()};`, () => { const x = pick([...words, ...bytes]); return pick([`${x}++;`, `--${x};`, `P(${x}++);`, `P(--${x});`, `${x} <<= 1;`, `${x} >>= 2;`]); },
+            () => `${pick(flags)} = ${pick([value(), test(), "truth(vw)", "flip(lb)", "0x100", "(@char@)n"])};`, () => { const x = pick(flags); return pick([`${x} ^= 1;`, `${x} |= ${value()};`, `${x} &= ${pick(flags)};`, `${x} += ${value()};`, `${x} = !${x};`, `${x}++;`, `${x}--;`]); },
+            () => `shade = ${pick(["DARK", "GREY", "LIGHT", `${test()} ? LIGHT : GREY`])};`, () => `side = ${pick(["LEFT", "MID", "RIGHT", `${test()} ? LEFT : RIGHT`])};`,
+            () => "switch (shade) { case DARK: vw++; break; case GREY: vc--; case LIGHT: fw += 3; }", () => "switch (side) { case LEFT: fv++; break; case MID: rec.n--; break; default: lw ^= 5; }",
+            () => `${pick(["mix = swap(fm)", "fm = mix", "fm = swap(mix)", "mix = fm"])};`, () => `if (${test()}) ${pick([...words, ...bytes])} = ${value()}; else ${pick(flags)} = ${value()};`, () => `P(${value()});`, () => `P((${test()}) ? ${rnd(99)} : ${any()});`,
+            () => `fv = ${1 + rnd(9)}; while (fv) { fv--; ${pick(["vw += 2", "lw--", "fa[1]++"])}; }`, () => `va[1] = va[0]; vw = vw + vw;`,
+        ];
+        line(`void special(void) { @char@ n; volatile @${c}@ lv = 3; volatile @${w}@ lw = -2; _Bool lb = ${pick(["5", "0", "256"])}; mix.w = ${rnd(65536)}; mix.b[2] = mix.b[3] = 1; fm = mix; fc = fv = 1; fw = 500; for (n = 0; n < 4; n++) fa[n] = n * 80;`);
+        for (let g = 2; g > 0; g--) {
+            line("  for (n = 0; n < 5; n++) {");
+            for (let j = 3 + rnd(6); j > 0; j--) line(`    ${pick(steps)()}`);
+            line(`  } ${[...words, ...bytes, ...flags, "shade", "side", "mix.b[2]"].map((x) => `P(${x.replace(/n (%|&) \d/, "1")});`).join(" ")}`);
+        }
+        line("}");
+    }
+
+    // printf with formats known to the compiler, which calls simpler functions.
+    function formats() {
+        line("void formats(void) { @char@ k; for (k = 0; k < 6; k++) { static const @int@ v[6] = { 0, 7, -7, 255, -32767 - 1, 32767 }; @int@ x = v[k]; @char@ c = x; const char *s = &\"ABCDEF\"[k];");
+        for (let n = 3 + rnd(4); n > 0; n--) {
+            const [f, h, a, b]: string[][] = [[], [], [], []];
+            for (let j = 1 + rnd(4); j > 0; j--) {
+                const width = pick(["", "", "", "1", "2", "3", "4", "5", "6", "8", "12"]);
+                const zero = width && rnd(3) === 0 ? "0" : "";
+                const long = wide && rnd(3) === 0;
+                const put = (rkf: string, hostf: string, rka?: string, hosta = rka) => { f.push(rkf); h.push(hostf); if (rka !== undefined) a.push(rka), b.push(hosta!); };
+                pick([
+                    () => (long ? put(`%${zero}${width}ld`, `%${zero}${width}d`, "x * 1000L", "x * 1000") : put(`%${zero}${width}d`, `%${zero}${width}d`, pick(["x", "c", "x / 2"]))),
+                    () => (long ? put(`%${zero}${width}lu`, `%${zero}${width}u`, "(unsigned long)x", "(u32)x") : put(`%${zero}${width}u`, `%${zero}${width}u`, ...(rnd(2) ? ["(unsigned)x", "(u16)x"] : ["c", "c"]) as [string, string])),
+                    () => (long ? put(`%${zero}${width}lX`, `%${zero}${width}X`, "x * 70000L", "(u32)x * 70000u") : put(`%${zero}${width}X`, `%${zero}${width}X`, ...(rnd(2) ? ["(unsigned)x", "(u16)x"] : ["c", "c"]) as [string, string])),
+                    () => put(`%${width}s`, `%${width}s`, pick(["s", '"XY"', '""', 'k & 1 ? "ODD" : s'])),
+                    () => put("%c", "%c", pick(["65 + k", "'Z'", "*s"])), () => put("%%", "%%"), () => put(pick(["A", " TEXT ", "1,", "(", "0"]), ""),
+                ])();
+                if (h.at(-1) === "") h[h.length - 1] = f.at(-1)!;
+            }
+            const args = (l: string[]) => l.map((x) => `, ${x}`).join("");
+            both(`  printf("${f.join("|")} "${args(a)});`, `  printf("${h.join("|")} "${args(b)});`);
+        }
+        both("  } }");
+    }
+
     // Pointers compared with arrays, elements and variables.
     function places() {
-        const line = (x: string) => both(x.replace(/@(.*?)@/g, "$1"), x.replace(/@(.*?)@/g, (_, t: T) => H[t]));
         const kinds = ["@char@", "@int@", "struct Place"];
         line("struct Place { @char@ a; @int@ b; };");
         kinds.forEach((t, n) => line(`${t} spot${n}[9], lone${n};`));
@@ -1045,7 +1247,6 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
     }
     function loops() {
         // @type@ is a type under its name on either side
-        const line = (x: string) => both(x.replace(/@(.*?)@/g, "$1"), x.replace(/@(.*?)@/g, (_, t: T) => H[t]));
         const [A, B, C2] = [pick(types), pick(types), pick(types)];
         const small = types.filter((t) => !isLong(t));
         const F = pick(small);
@@ -1274,7 +1475,7 @@ let bad = 0;
 let ran = 0;
 let slow = 0;
 async function one(n: number) {
-    const { rk, host } = generate(n, n % 2 === 1);
+    const { rk, host } = generate(n, n % 2 === 1, n % 3 === 0);
     const base = join(dir, `p${n}`);
     writeFileSync(base + ".c", host);
     writeFileSync(base + ".rk.c", rk);

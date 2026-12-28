@@ -124,6 +124,12 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 ## 22. Release 0.5.1 (done)
 - What landed since 0.5.0: comparing a pointer with an array is fixed, and variables never needed together share registers. No change to the language.
 
+## 23. What the random programs did not test
+- Measured which parts of the compiler and which combinations of operators and operands only real programs reach. Every third random program is now a small one about aligned arrays, the library, pointers that may be null, conditions, `volatile`/`__at`/`_Bool`/enums/unions or simple `printf` formats; some globals of the large ones are `volatile` or at a fixed address.
+- Three bugs found and fixed. Variables that needed the longer clearing loop only because of the gap before an `__align` array wiped the program's last constants. `atoi` took no `+` and no tabs. `%4X`, `%2X` and other widths of a literal format were not padded as C says.
+- Each bug, put back alone, is noticed within 150 small programs.
+- Left to unit tests: inline assembler, register parameters, the preprocessor and rarer syntax.
+
 ## Not planned
 - `long long`, `float`, and other machines: large, and of little use on the RK86.
 
