@@ -1109,8 +1109,8 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
         const v = () => pick(["p", "q", "gp", "(*pp)", "ps[n & 1]"]);
         const test = () => pick([() => v(), () => `!${v()}`, () => `${v()} == ${v()}`, () => `${v()} != buf`, () => `${v()} == 0`, () => `(${v()} && ${v()})`, () => `(${v()} || !${v()})`, () => `first(${args()}, ${args()})`, () => { const x = v(); return `(${x} && *${x})`; }, () => { const x = v(); return `(!${x} || !*${x})`; }, () => "top->next", () => "find(n)"])();
         const steps: (() => string)[] = [
-            () => `${v()} = ${args()};`, () => `${v()} = first(${args()}, ${args()});`, () => `${v()} = ${test()} ? ${args()} : ${args()};`, () => `pp = ${pick(["&p", "&q", "&gp", "&ps[n & 1]", "ps"])};`,
-            () => `move(${pick(["&p", "&gp", "pp", "ps + 1", "&q"])});`, () => { const x = v(); return `if (${x} && ${x} < buf + 7) ${pick([`${x}++`, `++${x}`, `P(*${x}++)`.replace("*(", "("), `P(*++${x})`])};`; },
+            () => `${v()} = ${args()};`, () => `${v()} = first(${args()}, ${args()});`, () => `${v()} = ${test()} ? ${args()} : ${args().replace(/^0$/, "(@char@ *)0")};`, () => `pp = ${pick(["&p", "&q", "&gp", "&ps[n & 1]", "ps"])};`,
+            () => `move(${pick(["&p", "&gp", "pp", "ps + 1", "&q"])});`, () => { const x = v(); return `if (${x} && ${x} < buf + 7) ${pick([`${x}++`, `++${x}`, `P(*${x}++)`, `P(*++${x})`])};`; },
             () => { const x = v(); return `if (${x} > buf) ${pick([`--${x}`, `P(*--${x})`, `P(${x}[-1])`, `${x}[-1]++`])};`; }, () => { const x = v(); return `if (${x}) ${pick([`*${x} += n`, `P(*${x})`, `(*${x})++`, `*${x} = !*${x}`])};`; },
             () => `if (${test()}) ${v()} = ${args()}; else P(${rnd(9)});`, () => `P(!!(${test()}));`, () => `P((${test()}) ? ${rnd(99)} : ${rnd(99)});`,
             () => "k = find(n); P(k ? k->t[1] : 99);", () => "k = find(n & 1); if (k && k->next) P(k->next->v);", () => `if (n == ${rnd(5)}) drop(${rnd(4)});`, () => "if (n & 1) turn();",
@@ -1137,7 +1137,7 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
             line(`@int@ check${f}(@char@ a, @int@ b, @unsigned@ u, @char@ *p) { @signed char@ s = b; @char@ fuel = 4; @int@ r = 0;`);
             for (let k = 2 + rnd(4); k > 0; k--)
                 line("  " + pick([
-                    () => `if (${truth(2)}) r += ${1 + rnd(99)};`, () => `if (${truth(2)}) r ^= ${1 + rnd(99)}; else gi++;`, () => `r += ${number(2)};`, () => `gc = ${truth(2)};`,
+                    () => `if (${truth(2)}) r += ${1 + rnd(99)};`, () => `if (${truth(2)}) r ^= ${1 + rnd(99)}; else gi++;`, () => `r += ${number(2)};`, () => `gc = (${truth(2)}) != 0;`,
                     () => `while (fuel && (${truth(1)})) { fuel--; r += 3; ${rnd(2) ? "a >>= 1;" : ""} }`, () => `do r++; while (fuel-- && (${truth(1)}));`, () => `if (${truth(1)}) return r + ${rnd(50)};`,
                     () => `(${truth(1)}) ? (void)(r += 5) : (void)(gi = b);`, () => `(${truth(1)}) && (r += ${rnd(9)});`, () => `r = r * 2 + !(${truth(1)});`, () => `p = (${truth(1)}) ? &cell : p;`,
                 ])());
