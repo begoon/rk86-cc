@@ -1460,7 +1460,8 @@ export class Parser {
             const { kind } = c;
             const a = args.shift() ?? this.fail("printf has too few arguments", at);
             const width = +c.width;
-            const pad = num(c.flags.includes("0") ? 48 : 32, U8);
+            const zero = c.flags.includes("0");
+            const pad = num(zero ? 48 : 32, U8);
             const w = num(width, U8);
             if ("diux".includes(kind) && a.t.k !== "int" && a.t.k !== "ptr") this.fail(`%${kind} needs an integer`, at);
             const i = a.t.k === "int" ? this.promote(a) : a;
@@ -1478,9 +1479,10 @@ export class Parser {
                 else width ? emit("__pf_unsw", conv(i, UINT), w, pad) : emit("__pf_uns", conv(i, UINT));
             } else if (kind === "x") {
                 flush();
-                if (width === 2) emit("__pf_hex2", conv(i, U8));
-                else if (width === 4) emit("__pf_hex4", conv(i, UINT));
-                else emit("__pf_hex", conv(i, UINT));
+                const [lo, hi] = rangeOf(i);
+                if (width === 2 && zero && lo >= 0 && hi <= 255) emit("__pf_hex2", conv(i, U8));
+                else if (width === 4 && zero) emit("__pf_hex4", conv(i, UINT));
+                else width > 1 ? emit("__pf_hexw", conv(i, UINT), w, pad) : emit("__pf_hex", conv(i, UINT));
             } else if (kind === "c") {
                 if (a.t.k !== "int") this.fail("%c needs a character", at);
                 if (a.k === "num") run.push(a.v & 255);

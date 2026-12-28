@@ -32,11 +32,8 @@ char random(char n) {
 int atoi(const char *s) {
     int n = 0;
     char minus = 0;
-    while (*s == ' ') s++;
-    if (*s == '-') {
-        minus = 1;
-        s++;
-    }
+    while (*s == ' ' || (*s >= 9 && *s <= 13)) s++;
+    if (*s == '-' || *s == '+') minus = *s++ == '-';
     while (*s >= '0' && *s <= '9') n = n * 10 + (*s++ - '0');
     return minus ? -n : n;
 }

@@ -424,6 +424,31 @@ describe("indexed loops walked with a pointer", () => {
     });
 });
 
+describe("aligned arrays", () => {
+    // The gap before the array can make the variables too many for the short
+    // loop that clears them.
+    for (const align of [2, 16, 64, 128, 256])
+        test(`to ${align}`, () => {
+            for (const n of [1, 100, 200, 250, 256, 300])
+                for (const more of ["", "char x[1];", "char x[100];"])
+                    expect(output(`char t[${n}] __align(${align}); ${more} int main(void) { t[0] = 5; ${more && "x[0] = 1;"} printf("%d %u %u", t[0], 1234, (unsigned)t % ${align}); return 0; }`)).toBe("5 1234 0");
+        }, 30_000);
+});
+
+describe("hexadecimal numbers in a literal format", () => {
+    const values = [0, 10, 255, 256, 0x1234, -1];
+    for (const f of ["%X", "%1X", "%2X", "%3X", "%4X", "%8X", "%02X", "%03X", "%04X", "%05X"])
+        test(f, () => {
+            const [, zero, width] = /%(0?)(\d*)X/.exec(f)!;
+            const want = values.map((x) => (x & 0xffff).toString(16).toUpperCase().padStart(+width, zero ? "0" : " ") + "|").join("");
+            expect(output(`int main(void) { ${values.map((x) => `{ int x = ${x}; printf("${f}|", x); }`).join(" ")} return 0; }`)).toBe(want);
+        });
+    test("bytes keep the monitor's call", () => expect(exec('#include <stdio.h>\nchar c = 10; int main(void) { printf("%02X", c); return 0; }').asm).not.toContain("___pf_hexw:"));
+});
+
+test("atoi skips white space and takes a sign", () =>
+    expect(output(`#include <stdlib.h>\nint main(void) { printf("%d %d %d %d %d", atoi("+7"), atoi("\\t\\n -12x"), atoi("+-3"), atoi(""), atoi("32767")); return 0; }`)).toBe("7 -12 0 0 32767"));
+
 describe("pointers compared with an array or the address of a variable", () => {
     const pre = "typedef unsigned char u8; u8 a[9], k; int w[9]; struct S { u8 x, y; } s[3]; u8 *z = a;";
     const is = (type: string, x: string) => (op: string) => value(`f(${x})`, `${pre} int f(${type} *p) { if (p ${op} ${x}) return 7; return 3; }`);

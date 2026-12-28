@@ -288,7 +288,7 @@ export function compile(source: string, file: string, opts: Options = {}): Outpu
     const main = done.get(unit.names.get("main")!)!;
     const functions = [main, ...[...done.values()].filter((f) => f !== main).reverse()];
 
-    const generate = (end: number): { asm: string; end: number; bss: { name: string; address: number; size: number }[] } => {
+    const generate = (end: number, far: boolean): { asm: string; end: number; bss: { name: string; address: number; size: number }[]; far: boolean } => {
         const lines: string[] = [];
         const bss: { name: string; address: number; size: number }[] = [];
         let at = end;
@@ -307,7 +307,8 @@ export function compile(source: string, file: string, opts: Options = {}): Outpu
         lines.push(`    lxi  h, ${hex(opts.exit ?? MONITOR_PROMPT)}`, "    push h");
         if (zeroed.length) {
             const n = zeroEnd - end;
-            if (n <= 256) lines.push(`    lxi  h, ${hex(end)}`, `    mvi  b, ${n & 255}`, "    xra  a", "__zero:", "    mov  m, a", "    inx  h", "    dcr  b", "    jnz  __zero");
+            far ||= n > 256;
+            if (!far) lines.push(`    lxi  h, ${hex(end)}`, `    mvi  b, ${n & 255}`, "    xra  a", "__zero:", "    mov  m, a", "    inx  h", "    dcr  b", "    jnz  __zero");
             else lines.push(`    lxi  h, ${hex(end)}`, `    lxi  b, ${hex(n)}`, "__zero:", "    mvi  m, 0", "    inx  h", "    dcx  b", "    mov  a, b", "    ora  c", "    jnz  __zero");
         }
         for (const f of functions) {
@@ -321,19 +322,21 @@ export function compile(source: string, file: string, opts: Options = {}): Outpu
             lines.push(`${s.asm}:`, ...dataLines(s));
         }
         lines.push("", "; variables", "__end:", ...equ, "");
-        return { asm: lines.join("\n"), end: zeroEnd + frames, bss };
+        return { asm: lines.join("\n"), end: zeroEnd + frames, bss, far };
     };
 
-    // The size of the code does not depend on the addresses of variables, so
-    // a first pass finds where they start.
+    // A first pass finds where the variables start. The size of the code depends
+    // on their addresses in one way only: aligned ones may leave gaps that need
+    // the longer loop to clear them (far), and then it is measured again.
     const assemble = (src: string) => {
         const s = asm(src).filter((x) => x.data.length);
         const code = new Uint8Array(s.at(-1)!.end - org + 1);
         for (const x of s) code.set(x.data, x.start - org);
         return code;
     };
-    const size = assemble(generate(0x4000).asm).length;
-    const final = generate(org + size);
+    const place = (far: boolean) => generate(org + assemble(generate(0x4000, far).asm).length, far);
+    const near = place(false);
+    const final = near.far ? place(true) : near;
     const code = assemble(final.asm);
     const symbols = new Map<string, number>();
     for (const l of listing(final.asm).split("\n")) {

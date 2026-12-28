@@ -111,6 +111,22 @@ void __pf_hex(unsigned n) {
         }
     } while (--left);
 }
+void __pf_hexw(unsigned n, char width, char pad) {
+    char shown = 0;
+    char left = 4;
+    while (width > 4) {
+        rk_putc(pad);
+        width--;
+    }
+    do {
+        char d = n >> 12;
+        n <<= 4;
+        if (d || shown || left == 1) {
+            shown = 1;
+            rk_putc(d < 10 ? d + '0' : d + ('A' - 10));
+        } else if (width >= left) rk_putc(pad);
+    } while (--left);
+}
 void __pf_strw(const char *s, char width) {
     const char *p = s;
     while (*p) {
