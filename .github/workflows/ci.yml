@@ -78,3 +78,24 @@ jobs:
           seed=$((21000000 + GITHUB_RUN_NUMBER * 1500))
           echo "small programs with seeds $seed to $((seed + 1497))"
           bun test/fuzz.ts 500 "$seed" 4 small
+
+  # 500 programs with functions in assembler and in chosen registers, each
+  # compared with the same program in ordinary C.
+  fuzz-registers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      - name: Fuzz registers and inline assembler
+        run: |
+          seed=$((30000000 + GITHUB_RUN_NUMBER * 500))
+          echo "seeds $seed to $((seed + 499))"
+          bun test/fuzz.ts 500 "$seed" 4 registers

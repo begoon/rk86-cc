@@ -17,6 +17,10 @@ fuzz count="1000" seed="1":
 fuzz-small count="500" seed="1":
     bun test/fuzz.ts {{count}} {{seed}} 0 small
 
+# functions in assembler and with chosen registers against the same ones in C
+fuzz-registers count="500" seed="1":
+    bun test/fuzz.ts {{count}} {{seed}} 0 registers
+
 # compile a program into out/
 build file:
     bun bin/rk86-cc.ts {{file}} -l -v -o out/{{file_stem(file)}}.rk

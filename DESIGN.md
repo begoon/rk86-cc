@@ -189,3 +189,7 @@ the same: the computer plays the game, scripts of keys work the spreadsheet.
 that take and return structs (half of them of one or two bytes), compiles each with this compiler and
 with the host's C compiler, and compares what they print. Run it after any
 change to `codegen.ts`, `optimizer.ts`, `lower.ts` or `long.ts`.
+
+`test/registers.ts` writes programs for the parts the host cannot run: functions
+with `__reg`, `__returns` and `__clobbers`, `__naked` ones and `asm`. The same
+program in ordinary C must print the same.

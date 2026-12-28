@@ -133,6 +133,11 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 ## 24. Release 0.5.2 (done)
 - What landed since 0.5.1: the three fixes above. No change to the language.
 
+## 25. Functions in chosen registers and inline assembler
+- The host cannot run them, so `test/registers.ts` writes each program twice for this compiler: in ordinary C, and with the same functions in assembler or in odd registers, which destroy whatever they may. `just fuzz-registers`, and 500 programs on every push.
+- Three bugs found and fixed. A result in B, C or BC was lost when the caller kept a variable there (`rk_checksum` returns in BC). Two bytes in one pair, `__reg(h)` and `__reg(l)`, overwrote each other when both went through the stack. A jump from `asm` to another function was not seen to change any registers.
+- Each bug, put back alone, fails the new job.
+
 ## Not planned
 - `long long`, `float`, and other machines: large, and of little use on the RK86.
 

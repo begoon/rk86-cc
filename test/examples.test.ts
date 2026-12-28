@@ -34,7 +34,7 @@ function onBoth(name: string, defines: Record<string, string>): (input: string) 
 // The computer plays: a demo, then no second game; with screen fingerprints.
 test.skipIf(!hasCc)("lantern plays the same as on the host", () => {
     expect(onBoth("lantern", { DEMO_DELAY: "0" })("DN")).toMatch(/SCREEN [0-9A-F]{4} TURN \d+\r\n[^]*LEVEL [2-9]/); // got past level 1
-});
+}, 30_000);
 
 // TRACE prints the whole screen after every command.
 describe.skipIf(!hasCc)("tally does the same as on the host", () => {

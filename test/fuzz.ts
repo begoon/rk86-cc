@@ -2,11 +2,14 @@
 // the host's C compiler (with 16-bit arithmetic spelled out), and must print
 // the same. Programs with odd seeds also use 32-bit integers; every third one is
 // small, about one to three subjects.
-//     bun test/fuzz.ts [count] [seed] [jobs] [small]
+//     bun test/fuzz.ts [count] [seed] [jobs] [small | registers]
 // With "small" as the last word all of them are: only seeds divisible by 3 are used.
+// With "registers" they are the programs of registers.ts, compiled in two
+// versions by this compiler alone.
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
+import { registerProgram } from "./registers.ts";
 import { exec } from "./util.ts";
 
 type W = "int" | "unsigned" | "long" | "unsigned long";
@@ -15,14 +18,18 @@ interface E { rk: string; host: string; t: W }
 const isLong = (t: T) => t === "long" || t === "unsigned long";
 interface V { name: string; t: T; ro?: boolean; host?: string }
 
-function generate(seed: number, wide: boolean, small: boolean): { rk: string; host: string } {
+function random(seed: number): (n: number) => number {
     let state = (seed * 2654435761 + 12345) >>> 0;
-    const rnd = (n: number) => {
+    return (n) => {
         state ^= state << 13; state >>>= 0;
         state ^= state >>> 17;
         state ^= state << 5; state >>>= 0;
         return state % n;
     };
+}
+
+function generate(seed: number, wide: boolean, small: boolean): { rk: string; host: string } {
+    const rnd = random(seed);
     const pick = <X>(a: readonly X[]): X => a[rnd(a.length)];
     const types: T[] = ["char", "char", "signed char", "int", "int", "unsigned"];
     if (wide) types.push("long", "long", "unsigned long");
@@ -1453,16 +1460,16 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
     }
 }
 
-const small = process.argv.at(-1) === "small";
-const args = process.argv.slice(2, small ? -1 : undefined);
-const step = small ? 3 : 1;
+const mode = ["small", "registers"].find((x) => x === process.argv.at(-1));
+const args = process.argv.slice(2, mode ? -1 : undefined);
+const step = mode === "small" ? 3 : 1;
 const count = +(args[0] ?? 200);
 const seed = Math.ceil(+(args[1] ?? 1) / step) * step;
 // The seeds are shared out between several processes: [jobs] [job].
 const jobs = +(args[2] ?? 0) || Math.min(8, Math.max(1, Math.floor(availableParallelism() / 2)));
 const job = args[3];
 if (job === undefined && jobs > 1) {
-    const all = Array.from({ length: jobs }, (_, k) => Bun.spawn(["bun", import.meta.path, String(count), String(seed), String(jobs), String(k), ...(small ? ["small"] : [])], { stdout: "pipe", stderr: "inherit" }));
+    const all = Array.from({ length: jobs }, (_, k) => Bun.spawn(["bun", import.meta.path, String(count), String(seed), String(jobs), String(k), ...(mode ? [mode] : [])], { stdout: "pipe", stderr: "inherit" }));
     const texts = await Promise.all(all.map((p) => new Response(p.stdout).text()));
     const total = [0, 0, 0];
     for (const t of texts) {
@@ -1479,7 +1486,36 @@ const dir = mkdtempSync(join(tmpdir(), "rk86-cc-fuzz-"));
 let bad = 0;
 let ran = 0;
 let slow = 0;
+// What the program prints when compiled by this compiler; undefined if it does not end.
+function print(source: string): string | undefined {
+    try {
+        return exec(source, "", { stack: 0xf000 }).out;
+    } catch (e) {
+        if (String(e).includes("still running")) return;
+        return `${(e as Error).stack?.split("\n").slice(0, 4).join("\n")}`;
+    }
+}
+function compare(n: number, file: string, want: string, got: string) {
+    ran++;
+    if (got === want) return;
+    bad++;
+    const a = want.split(" ");
+    const b = got.split(" ");
+    const k = a.findIndex((x, i) => x !== b[i]);
+    console.log(`seed ${n}: ${file} differs at value ${k}: want ${a[k]}, got ${got.length < 400 && !/^\d/.test(got) ? got : b[k]}`);
+}
+function registers(n: number) {
+    const { plain, machine } = registerProgram(random(n));
+    const base = join(dir, `r${n}`);
+    writeFileSync(base + ".plain.c", plain);
+    writeFileSync(base + ".rk.c", machine);
+    const want = print(plain);
+    if (want === undefined) return void slow++;
+    // a lost loop counter shows as a program that does not end
+    compare(n, base + ".rk.c", want, print(machine) ?? "still running");
+}
 async function one(n: number) {
+    if (mode === "registers") return registers(n);
     const { rk, host } = generate(n, n % 2 === 1, n % 3 === 0);
     const base = join(dir, `p${n}`);
     writeFileSync(base + ".c", host);
@@ -1494,24 +1530,12 @@ async function one(n: number) {
     const want = await new Response(p.stdout).text();
     await p.exited;
     if (p.exitCode !== 0) return;
-    let got = "";
     const t = performance.now();
-    try {
-        got = exec(rk, "", { stack: 0xf000 }).out;
-    } catch (e) {
-        if (String(e).includes("still running")) return void slow++;
-        got = `${(e as Error).stack?.split("\n").slice(0, 4).join("\n")}`;
-    }
+    const got = print(rk);
+    if (got === undefined) return void slow++;
     const ms = performance.now() - t;
     if (ms > 8000) console.log(`seed ${n}: took ${Math.round(ms)} ms`);
-    ran++;
-    if (got !== want) {
-        bad++;
-        const a = want.split(" ");
-        const b = got.split(" ");
-        const k = a.findIndex((x, i) => x !== b[i]);
-        console.log(`seed ${n}: ${base}.rk.c differs at value ${k}: want ${a[k]}, got ${got.length < 400 && !/^\d/.test(got) ? got : b[k]}`);
-    }
+    compare(n, base + ".rk.c", want, got);
 }
 for (let n = +(job ?? 0); n < count; n += jobs) await one(seed + n * step);
 console.log(`${ran} programs compared, ${bad} differ, ${slow} too slow`);
