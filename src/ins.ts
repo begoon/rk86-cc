@@ -140,13 +140,13 @@ function compute(i: Ins): Effects {
     if (op === "push") return eff(a === "psw" && i.asm === undefined ? A : pairMask[a!], 0);
     if (op === "pop") return eff(0, pairMask[a!]);
     if (op === "sphl") return eff(HL, 0);
-    if (op === "pchl") return eff(i.targets ? HL : ALL, 0);
+    if (op === "pchl") return i.targets ? eff(HL, 0) : eff(ALL, ALL);
     if (op === "in") return eff(0, A);
     if (op === "out") return eff(A, 0);
     if (op === "jmp") return eff(i.uses ?? 0, i.defs ?? 0);
     if (op === "ret") return eff(i.uses ?? 0, 0);
     if (op === "call") return eff(i.uses ?? ALL, i.defs ?? ALL);
-    if (isCondJump(i)) return eff(condFlag[op.slice(1)] ?? FLAGS, 0);
+    if (isCondJump(i)) return eff((condFlag[op.slice(1)] ?? FLAGS) | (i.uses ?? 0), i.defs ?? 0);
     if (isCondRet(i)) return eff((condFlag[op.slice(1)] ?? FLAGS) | (i.uses ?? 0), 0);
     if (op === "hlt") return eff(0, 0);
     return eff(ALL, ALL); // conditional calls, rst, raw data

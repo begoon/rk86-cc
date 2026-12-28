@@ -202,7 +202,7 @@ export class Gen {
             case "assign": return this.assign(e, 1);
             case "inc": return this.inc(e, 1);
             case "rmw": return this.rmw(e);
-            case "call": return [...this.call(e), ...this.result(e, 1)];
+            case "call": return this.callFor(e, 1);
             case "lcmp": return [...this.two(e.l, e.r), this.longCall(e.signed ? "__lscmp" : "__lucmp", HL | DE, 80)];
             case "sign": return [...this.high(e.e), ins("ral"), ins("sbb", "a")];
             default: return this.fail("a struct value is used");
@@ -400,7 +400,7 @@ export class Gen {
             case "assign": return this.assign(e, 2);
             case "inc": return this.inc(e, 2);
             case "rmw": return this.fail("internal error: word rmw");
-            case "call": return [...this.call(e), ...this.result(e, 2)];
+            case "call": return this.callFor(e, 2);
             case "sign": return [...this.g8(e), mov("l", "a"), mov("h", "a")];
             case "bin": {
                 const list = this.wordBin(e);
@@ -1001,7 +1001,14 @@ export class Gen {
         return r === "hl" || r === "dehl" ? [] : r === "de" ? [ins("xchg")] : [mov("h", r[0]), mov("l", r[1])];
     }
 
-    private call(e: Extract<Expr, { k: "call" }>): Frag {
+    // A call and its result in A or HL. One that comes back in B or C is taken
+    // from there before the variables saved around the call return to them.
+    private callFor(e: Extract<Expr, { k: "call" }>, want: 1 | 2): Frag {
+        const r = resultPlace(e.ft);
+        return r && placeMask[r] & BC ? this.call(e, want) : [...this.call(e), ...this.result(e, want)];
+    }
+
+    private call(e: Extract<Expr, { k: "call" }>, want?: 1 | 2): Frag {
         const { f, ft } = e;
         const pl = places(ft, f);
         const callee = f && this.compiled.get(f);
@@ -1013,6 +1020,7 @@ export class Gen {
             pop: Frag;
             target: number;
             bc: boolean; // the place is in B or C
+            r?: string;
         }
         // Variable arguments go on the stack, the last one first; the caller
         // takes them off again.
@@ -1036,7 +1044,7 @@ export class Gen {
                     return r === pair ? [ins("pop", pair)] : [ins("pop", pair), mov(r, pair)];
                 })()
                 : [ins("pop", { hl: "h", de: "d", bc: "b" }[r]!)];
-            return { code: this.toReg(a, r), push, pop, target: placeMask[r], bc: (placeMask[r] & BC) !== 0 };
+            return { r, code: this.toReg(a, r), push, pop, target: placeMask[r], bc: (placeMask[r] & BC) !== 0 };
         });
         if (e.p) {
             // An indirect call goes through a JMP whose operand is filled in here.
@@ -1048,18 +1056,33 @@ export class Gen {
         // Orders the jobs so that none disturbs an argument already in place;
         // the ones that cannot be ordered go through the stack.
         const arrange = (jobs: Arg[]): Frag | undefined => {
+            // Pops: static slots first, they pass through HL and A. A byte whose
+            // neighbour is in place already comes through A, which is then last.
+            const popsOf = (pushed: Arg[]): Map<Arg, Frag> => {
+                const inRegs = pushed.filter((j) => j.target !== ARGS);
+                const shared = inRegs.some((x) => inRegs.some((y) => x !== y && clobbers(x.pop) & y.target));
+                const rank = (j: Arg) => (j.target === ARGS ? 0 : shared && j.target === A ? 2 : 1);
+                const out = new Map<Arg, Frag>();
+                let done = 0;
+                for (const j of [...pushed].sort((x, y) => rank(x) - rank(y))) {
+                    out.set(j, clobbers(j.pop) & done ? [ins("pop", "psw"), mov(j.r!, "a")] : j.pop);
+                    if (j.target !== ARGS) done |= j.target;
+                }
+                return out;
+            };
             const pushed: Arg[] = reenters ? jobs.filter((j) => j.target === ARGS && !e.p) : [];
             if (pushed.length) pushed.push(...jobs.filter((j) => !pushed.includes(j)));
             let direct = jobs.filter((j) => !pushed.includes(j));
             for (;;) {
                 const order: Arg[] = [];
+                const pops = popsOf(pushed);
                 const left = direct.slice();
                 while (left.length) {
                     // Who may come last among those left?
                     const n = left.findIndex((x) =>
                         [...left, ...pushed].every((y) => {
                             if (y === x) return true;
-                            const other = pushed.includes(y) ? y.pop : y.code;
+                            const other = pops.get(y) ?? y.code;
                             return (clobbers(x.code) & y.target) === 0 && (clobbers(other) & exposed(x.code)) === 0;
                         }),
                     );
@@ -1067,9 +1090,7 @@ export class Gen {
                     order.unshift(...left.splice(n, 1));
                 }
                 if (!left.length) {
-                    // Pops: static slots first, they pass through HL and A.
-                    const pops = [...pushed.filter((j) => j.target === ARGS), ...pushed.filter((j) => j.target !== ARGS)];
-                    return [...[...pops].reverse().flatMap((j) => j.push), ...pops.flatMap((j) => j.pop), ...order.flatMap((j) => j.code)];
+                    return [...[...pops.keys()].reverse().flatMap((j) => j.push), ...[...pops.values()].flat(), ...order.flatMap((j) => j.code)];
                 }
                 const worst = left.reduce((x, y) => (cost(y.code) > cost(x.code) ? y : x));
                 pushed.push(worst);
@@ -1099,11 +1120,12 @@ export class Gen {
         const placed = arrange(jobs)!;
         if (words && clobbers(pushes) & exposed(placed) & NOBC) this.fail("a register variable is overwritten by the variable arguments: copy it to an ordinary variable first");
         const args = [...pushes, ...placed];
-        const ret = res ? placeMask[res] & ~BC : 0;
+        const ret = want ? (want === 1 ? A : HL) : res ? placeMask[res] & ~BC : 0;
+        const after = (): Frag => [...drop(), ...(want ? this.result(e, want) : [])];
         const wantBC = this.allocMask && ((clobbers(args) | defs) & this.allocMask) !== 0;
-        if (!wantBC && !list.length) return [...args, go, ...drop()];
+        if (!wantBC && !list.length) return [...args, go, ...after()];
         const id = ++this.saveIds;
-        const wrap = (before: Frag, inner: Frag, l: string[]): Frag => [...before, { op: "save", id, list: l }, ...inner, go, ...drop(), { op: "restore", id, list: l, ret }];
+        const wrap = (before: Frag, inner: Frag, l: string[]): Frag => [...before, { op: "save", id, list: l }, ...inner, go, ...after(), { op: "restore", id, list: l, ret }];
         const changed = e.args.some((a) => this.changesBC(a)) || (e.p && this.changesBC(e.p));
         if (!wantBC) return wrap([], args, list);
         list.push("bc");
@@ -1349,8 +1371,9 @@ export class Gen {
                 if (parts[0] && !/^(jmp|j[a-z]+|call|lda|sta|lhld|shld|in|out|[a-z]{2}i)$/.test(name)) i.a = parts[0].toLowerCase();
                 if (name === "mvi" || name === "lxi") i.a = parts[0].toLowerCase();
                 if (name === "mov") i.b = parts[1]?.toLowerCase();
-                if (name === "jmp" || /^j/.test(name)) i.to = parts[0];
-                if (name === "call") {
+                if (name[0] === "j") i.to = parts[0];
+                // A jump out of the block is a call that does not come back here.
+                if (name === "call" || (name[0] === "j" && ![...local.values()].includes(parts[0]))) {
                     i.to = parts[0];
                     i.uses = ALL;
                     const f = [...this.compiled.values()].find((c) => c.info.sym.asm.toLowerCase() === parts[0].toLowerCase());

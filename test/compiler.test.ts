@@ -424,6 +424,34 @@ describe("indexed loops walked with a pointer", () => {
     });
 });
 
+describe("results in B and C", () => {
+    const loop = (call: string) => `char i; int t = 0; for (i = 0; i < 4; i++) t += ${call}; printf("%d %d", t, i);`;
+    test("BC", () => expect(output(`int f(int x) __returns(bc) { return x * 3; } int main(void) { ${loop("f(i) + f(1)")} return 0; }`)).toBe("30 4"));
+    test("one byte", () => {
+        for (const r of ["b", "c"]) expect(output(`char f(char x __reg(a)) __naked __returns(${r}) { asm { adi 3 \n mov ${r}, a \n ret } } int main(void) { ${loop("f(f(i))")} return 0; }`)).toBe("30 4");
+    });
+    test("a monitor call", () =>
+        expect(output(`#include <rk86.h>\nchar buf[4] = { 1, 2, 3, 4 }; int main(void) { char i; unsigned s = 0; for (i = 0; i < 3; i++) s = rk_checksum(buf, buf + i) + i; printf("%u", s); return 0; }`)).toBe("776"));
+});
+
+describe("two bytes in one register pair", () => {
+    // each argument needs a call of its own, so both go through the stack
+    for (const [x, y] of ["hl", "lh", "de", "ed", "bc", "cb"])
+        test(`${x} and ${y}`, () => {
+            const f = `char f(char x __reg(${x}), char y __reg(${y}), char z __reg(a)) { return x * 9 + y * 3 + z; }`;
+            expect(output(`${f} int main(void) { char i, t = 0; for (i = 0; i < 4; i++) t += f(f(i, 0, 0), f(0, i, 0), f(0, 0, i)); printf("%d", t); return 0; }`)).toBe(`${(6 * (81 + 9 + 1)) & 255}`);
+        });
+});
+
+describe("assembler that jumps to another function", () => {
+    const inner = "char k; void inner(void) { char j; for (j = 0; j < 3; j++) k += j; }";
+    for (const end of ["jmp _inner", "ora a \n jz _inner \n jmp _inner", "lxi h, _inner \n pchl"])
+        test(end.replace(/ \n /g, ", "), () =>
+            expect(output(`${inner} void mid(void) __naked { asm { ${end} } } int main(void) { char i, n = 0; for (i = 0; i < 6; i++) { mid(); n += i; } printf("%d %d", n, k); return 0; }`)).toBe("15 18"));
+    test("labels of the block stay inside", () =>
+        expect(output(`char f(char x) __naked { asm { ora a \n jz none \n mvi a, 7 \n none: ret } } int main(void) { printf("%d %d", f(0), f(9)); return 0; }`)).toBe("0 7"));
+});
+
 describe("aligned arrays", () => {
     // The gap before the array can make the variables too many for the short
     // loop that clears them.
