@@ -945,28 +945,30 @@ function peephole(code: Ins[], ctx: OptContext): Ins[] {
             }
         }
         if (i.op === "nop") continue;
+        // The immediate, if it is a number: a + 0 is an address, not 0.
+        const value = i.imm?.sym === undefined ? i.imm?.n : undefined;
         // cpi 0 -> ora a; mvi a,0 -> xra a
-        if (i.op === "cpi" && i.imm!.n === 0) {
+        if (i.op === "cpi" && value === 0) {
             out.push(ins("ora", "a"));
             continue;
         }
-        if (i.op === "mvi" && i.a === "a" && i.imm!.n === 0 && !i.imm!.sym && deadAfter(0, FLAGS)) {
+        if (i.op === "mvi" && i.a === "a" && value === 0 && deadAfter(0, FLAGS)) {
             out.push(ins("xra", "a"));
             continue;
         }
-        if ((i.op === "adi" && i.imm!.n === 1) || (i.op === "sui" && i.imm!.n === 1)) {
+        if ((i.op === "adi" || i.op === "sui") && value === 1) {
             if (deadAfter(0, CY)) {
                 out.push(ins(i.op === "adi" ? "inr" : "dcr", "a"));
                 continue;
             }
         }
-        if ((i.op === "adi" && i.imm!.n === 255) || (i.op === "sui" && i.imm!.n === 255)) {
+        if ((i.op === "adi" || i.op === "sui") && value === 255) {
             if (deadAfter(0, CY)) {
                 out.push(ins(i.op === "adi" ? "dcr" : "inr", "a"));
                 continue;
             }
         }
-        if (((i.op === "ani" && i.imm!.n === 255) || ((i.op === "ori" || i.op === "xri") && i.imm!.n === 0)) && deadAfter(0, FLAGS)) continue;
+        if (((i.op === "ani" && value === 255) || ((i.op === "ori" || i.op === "xri") && value === 0)) && deadAfter(0, FLAGS)) continue;
         out.push(i);
     }
     return out;

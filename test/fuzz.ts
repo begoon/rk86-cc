@@ -683,12 +683,14 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
     both("  control();");
     both("  loops();");
     both("  lives();");
+    both("  places();");
     both("}");
     initializers();
     control();
     loops();
     lives();
-    return { rk: "void initializers(char v, int w); void control(void); void loops(void); void lives(void);\n" + rk, host: "void initializers(unsigned char v, short w); void control(void); void loops(void); void lives(void);\n" + host };
+    places();
+    return { rk: "void initializers(char v, int w); void control(void); void loops(void); void lives(void); void places(void);\n" + rk, host: "void initializers(unsigned char v, short w); void control(void); void loops(void); void lives(void); void places(void);\n" + host };
 
     // Jumps of every kind (switch with cases inside loops, goto into and out of
     // blocks, break, continue), pointers to rows, to pointers and to functions,
@@ -1000,6 +1002,47 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
     // Arrays indexed by loop counters: every kind of counter and limit, rows,
     // fields, several arrays at once; limits, pointers and counters that change
     // on the way, counters used after the loop, bytes that wrap around.
+    // Pointers compared with arrays, elements and variables.
+    function places() {
+        const line = (x: string) => both(x.replace(/@(.*?)@/g, "$1"), x.replace(/@(.*?)@/g, (_, t: T) => H[t]));
+        const kinds = ["@char@", "@int@", "struct Place"];
+        line("struct Place { @char@ a; @int@ b; };");
+        kinds.forEach((t, n) => line(`${t} spot${n}[9], lone${n};`));
+        const count = 4;
+        for (let f = 0; f < count; f++) {
+            const n = rnd(3);
+            const t = kinds[n];
+            const local = rnd(3) === 0;
+            const a = local ? "own" : `spot${n}`;
+            const at = (k: number) => (k ? pick([`${a} + ${k}`, `&${a}[${k}]`]) : pick([a, a, `&${a}[0]`]));
+            const some = () => at(rnd(2) ? 0 : rnd(9));
+            const test = () => {
+                const op = pick(["==", "!=", "==", "!=", "<", ">", "<=", ">="]);
+                const x = op.length === 2 && op !== "<=" && op !== ">=" && rnd(4) === 0 ? `&lone${n}` : some();
+                return rnd(3) ? `p ${op} ${x}` : `${x} ${op} p`;
+            };
+            line(`@unsigned@ place${f}(@char@ n, @char@ far) { ${local ? `${t} own[9]; ` : ""}${t} *p = far ? &lone${n} : ${a} + n; @unsigned@ r = n; @char@ c = 0;`);
+            line(`  if (far) return (p == ${at(0)}) + 2 * (&lone${n} == p) + 4 * (p != ${some()});`);
+            for (let k = 2 + rnd(3); k > 0; k--)
+                line(pick([
+                    () => `  if (${test()}) r += ${1 + rnd(99)};`,
+                    () => `  r = r * 3 + (${test()});`,
+                    () => `  r += ${test()} ? ${rnd(99)} : ${rnd(99)};`,
+                    () => `  if (${test()} ${pick(["&&", "||"])} ${test()}) r ^= ${1 + rnd(999)};`,
+                ])());
+            line(pick([
+                () => `  while (p != ${at(0)}) { --p; r += ++c; }`,
+                () => `  while (p != ${at(8)}) { r = r * 5 + (p++ == ${some()}); }`,
+                () => `  while (p > ${at(0)}) { p--; if (${test()}) r += 7; }`,
+                () => `  for (p = ${at(0)}; p < ${at(8)}; p++) if (${test()}) r = r * 3 + ++c;`,
+                () => `  do { r += ++c; if (p == ${at(0)}) break; p--; } while (${test()} || p != ${at(0)});`,
+            ])());
+            line(`  return r + (@unsigned@)(p - ${a}); }`);
+        }
+        line("void places(void) { @char@ k;");
+        for (let f = 0; f < count; f++) both(`  for (k = 0; k < 10; k++) P(place${f}(k < 9 ? k : 0, k == 9));`);
+        both("}");
+    }
     function loops() {
         // @type@ is a type under its name on either side
         const line = (x: string) => both(x.replace(/@(.*?)@/g, "$1"), x.replace(/@(.*?)@/g, (_, t: T) => H[t]));

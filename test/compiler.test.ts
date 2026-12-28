@@ -424,6 +424,22 @@ describe("indexed loops walked with a pointer", () => {
     });
 });
 
+describe("pointers compared with an array or the address of a variable", () => {
+    const pre = "typedef unsigned char u8; u8 a[9], k; int w[9]; struct S { u8 x, y; } s[3]; u8 *z = a;";
+    const is = (type: string, x: string) => (op: string) => value(`f(${x})`, `${pre} int f(${type} *p) { if (p ${op} ${x}) return 7; return 3; }`);
+    for (const [type, x] of [["u8", "a"], ["u8", "&k"], ["int", "w"], ["struct S", "s"], ["u8", "a + 1"], ["u8", "a + 255"]])
+        test(`${type}: ${x}`, () => expect(["==", "!=", "<", ">", "<=", ">="].map(is(type, x))).toEqual([7, 3, 3, 3, 7, 7]));
+    test("as a value", () => {
+        expect(value("f(a) * 10 + f(a + 1)", `${pre} int f(u8 *p) { return p == a; }`)).toBe(10);
+        expect(value("f(a) * 10 + f(a + 1)", `${pre} int f(u8 *p) { return a != p; }`)).toBe(1);
+        expect(value("z == a", pre)).toBe(1);
+    });
+    test("in loops", () => {
+        expect(value("f(4)", `${pre} int f(u8 n) { u8 *p = a + n; int c = 0; while (p != a && c < 20) { --p; c++; } return c; }`)).toBe(4);
+        expect(value("f(3)", "int f(int n) { char own[4]; char *p = own + n; int c = 0; while (p != own && c < 20) { p--; c++; } return c; }")).toBe(3);
+    });
+});
+
 describe("variables that share a register", () => {
     const registers = (src: string, name = "f") => build(src).functions.find((f) => f.name === name)!.registers;
     test("counters of two loops, declared together", () => {

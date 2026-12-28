@@ -116,6 +116,11 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 - Trying more variables in more orders gives a little more (Lantern 0.3%, `life` 2%), but compiling takes 70% longer. Not done.
 - Random programs rarely show a mistake in this analysis, because some other reason keeps the same two variables apart. `test/live.test.ts` asks it directly: one small function for every way a value can be carried. Eleven mistakes made on purpose were all noticed.
 
+## 21. Comparing a pointer with an array
+- `p == a` and `p != a`, where `a` is a global or static array or the address of such a variable, compared `p` with 0: the optimizer took "the address of a plus 0" for the number 0. Wrong from 0.4.0 to 0.5.0; found while measuring `while` loops. `a + 1`, `<` and `>` were right.
+- The random programs never compared a pointer with an array. Now they do, and the old compiler fails on every one of them.
+- `while` loops that index arrays stay as they are. Treating them as `for` loops changes nothing in Tally and Lantern, and rewriting them by hand with pointers gives 0.65% and 0.01%.
+
 ## Not planned
 - `long long`, `float`, and other machines: large, and of little use on the RK86.
 
