@@ -155,8 +155,9 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 - No program differed. One false message was fixed: a program loaded above the stack was always told that it is too close to it. It is now told when it runs into the monitor.
 - Nineteen of twenty mistakes put back one at a time are noticed; a digit buffer one byte too short is not.
 
-## 30. Faster value tracking and liveness
-- Profile Lantern and Tally first. The generated code must stay the same byte for byte.
+## 30. Faster value tracking and liveness (done)
+- Compiling takes 43% of the time it took: Lantern 0.6 s instead of 1.2, a large random program about 2.5 s instead of 5.5. The code is the same byte for byte in 754 programs: the examples, the kernels and every kind of random program.
+- Values and places are numbers instead of strings, live slots are bits in an integer array, and the liveness pass skips stretches where nothing changed. A pass that changes nothing gives back the array it got, so it is not run again on code it has already left alone; that was the largest gain.
 
 ## 31. A wider register search
 - Only after 30: it gave Lantern 0.3% and `life` 2%, but compiling took 70% longer (20).

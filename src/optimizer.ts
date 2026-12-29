@@ -16,11 +16,15 @@ export interface OptContext {
     retUses: number; // registers that carry the return value
 }
 
+// Every pass gives back the array it got when it changes nothing.
+const unlessSame = (out: Ins[], code: Ins[]) => (out.length === code.length && out.every((i, n) => i === code[n]) ? code : out);
+
 const hasM = (i: Ins) => i.a === "m" || i.b === "m";
 
 // ---------------------------------------------------------------- jumps
 
 function cleanJumps(code: Ins[]): Ins[] {
+    const given = code;
     let changed = true;
     while (changed) {
         changed = false;
@@ -87,108 +91,136 @@ function cleanJumps(code: Ins[]): Ins[] {
             return false;
         });
     }
-    return code;
+    return unlessSame(code, given);
 }
 
 // ---------------------------------------------------------------- liveness
 
-interface Live {
-    regs: number;
-    slots: bigint;
-}
-class Liveness {
-    after: Live[] = [];
-    bit = new Map<string, bigint>();
-    restores = new Map<number, Live>(); // live after each restore
-    private labels = new Map<string, Live>();
+// What is live at one place: the registers, then the slots, 32 to a number.
+type Live = Int32Array;
 
-    constructor(code: Ins[], private ctx: OptContext) {
-        let n = 0;
-        for (const s of ctx.slots.keys()) this.bit.set(s, 1n << BigInt(n++));
+// The pass goes through the code from the end until nothing changes. From the
+// second time on it skips the stretches between labels and jumps whose end
+// looks as it did before.
+class Liveness {
+    restores = new Map<number, Live>(); // live after each restore
+    private bit = new Map<string, number>();
+    private labels = new Map<string, Live>();
+    private words = 1;
+    private after: Int32Array; // a row for every instruction
+
+    // Without the slots only the registers are followed.
+    constructor(code: Ins[], private slots?: Map<string, number>) {
+        for (const s of slots?.keys() ?? []) this.bit.set(s, this.bit.size);
+        const words = (this.words += (this.bit.size + 31) >> 5);
+        const after = (this.after = new Int32Array(code.length * words));
+        const live = this.none();
+        const equal = (row: number) => {
+            for (let w = 0; w < words; w++) if (after[row + w] !== live[w]) return false;
+            return true;
+        };
+        // Where the stretch that ends here starts, if it can be skipped, and what is live there.
+        const starts = new Int32Array(code.length).fill(-1);
+        const entries = new Map<number, Live>();
         let changed = true;
-        while (changed) {
+        for (let first = true; changed; first = false) {
             changed = false;
-            let live: Live = { regs: 0, slots: 0n };
-            for (let k = code.length - 1; k >= 0; k--) {
+            live.fill(0);
+            let end = code.length - 1;
+            let simple = true;
+            for (let k = end; k >= 0; k--) {
                 const i = code[k];
-                live = this.out(i, live);
-                this.after[k] = live;
-                live = this.before(i, live);
+                this.out(i, live);
+                const row = k * words;
+                if (!first && k === end && starts[k] >= 0 && equal(row)) {
+                    k = starts[k];
+                    live.set(entries.get(k)!);
+                    end = k - 1;
+                    continue;
+                }
+                for (let w = 0; w < words; w++) after[row + w] = live[w];
+                this.before(i, live);
+                // these depend on more than what follows them
+                if (i.op === "save" || i.asm !== undefined) simple = false;
                 if (i.op === "label") {
                     const old = this.labels.get(i.to!);
-                    if (!old || old.regs !== live.regs || old.slots !== live.slots) {
-                        this.labels.set(i.to!, live);
+                    if (!old || old.some((x, w) => x !== live[w])) {
+                        this.labels.set(i.to!, live.slice());
                         changed = true;
                     }
+                }
+                if (i.op === "label" || (k > 0 && ends.has(code[k - 1].op))) {
+                    if (simple) {
+                        starts[end] = k;
+                        entries.set(k, live.slice());
+                    }
+                    simple = true;
+                    end = k - 1;
                 }
             }
         }
     }
 
-    private target(to?: string): Live {
-        return (to !== undefined && this.labels.get(to)) || { regs: 0, slots: 0n };
+    none = (): Live => new Int32Array(this.words);
+    // The registers live after code[k].
+    regs(k: number): number {
+        return this.after[k * this.words];
+    }
+    has(live: Live, slot: string): boolean {
+        const b = this.bit.get(slot);
+        return b !== undefined && (live[1 + (b >> 5)] & (1 << (b & 31))) !== 0;
+    }
+    private add(live: Live, slot: string) {
+        const b = this.bit.get(slot);
+        if (b !== undefined) live[1 + (b >> 5)] |= 1 << (b & 31);
+    }
+    private drop(live: Live, slot: string) {
+        const b = this.bit.get(slot);
+        if (b !== undefined) live[1 + (b >> 5)] &= ~(1 << (b & 31));
+    }
+    private join(live: Live, to?: string) {
+        const l = to === undefined ? undefined : this.labels.get(to);
+        if (l) for (let w = 0; w < l.length; w++) live[w] |= l[w];
     }
 
-    // Live after i, given what is live before the next instruction.
-    out(i: Ins, next: Live): Live {
-        if (i.op === "jmp") return this.target(i.to);
-        if (i.op === "ret" || i.op === "hlt") return { regs: 0, slots: 0n };
-        if (i.op === "pchl") {
-            let r: Live = { regs: 0, slots: 0n };
-            for (const t of i.targets ?? []) {
-                const l = this.target(t);
-                r = { regs: r.regs | l.regs, slots: r.slots | l.slots };
-            }
-            return r;
-        }
-        if (isCondJump(i)) {
-            const l = this.target(i.to);
-            return { regs: next.regs | l.regs, slots: next.slots | l.slots };
-        }
-        return next;
+    // From what is live before the next instruction to what is live after i.
+    out(i: Ins, live: Live) {
+        if (!ends.has(i.op)) return;
+        if (i.op[0] !== "j" || i.op === "jmp") live.fill(0);
+        if (i.op === "pchl") i.targets?.forEach((t) => this.join(live, t));
+        else if (i.op[0] === "j") this.join(live, i.to);
     }
 
-    listBits(i: Ins): Live {
-        let slots = 0n;
-        let regs = 0;
-        for (const s of i.list!) {
-            if (s === "bc") regs |= BC;
-            else slots |= this.bit.get(s) ?? 0n;
-        }
-        return { regs, slots };
-    }
-
-    before(i: Ins, live: Live): Live {
-        let { regs, slots } = live;
+    // From what is live after i to what is live before it.
+    before(i: Ins, live: Live) {
         if (i.op === "restore") {
-            this.restores.set(i.id!, live);
-            const l = this.listBits(i);
+            this.restores.set(i.id!, live.slice());
             // Anything on the list comes back from the stack.
-            return { regs: (regs & ~l.regs & ~effects(i).defs) | (i.ret ?? 0), slots: slots & ~l.slots };
+            for (const x of i.list!) x === "bc" ? (live[0] &= ~BC) : this.drop(live, x);
+            live[0] = (live[0] & ~effects(i).defs) | (i.ret ?? 0);
+            return;
         }
         if (i.op === "save") {
-            const l = this.listBits(i);
-            const r = this.restores.get(i.id!) ?? live;
-            return { regs: regs | (r.regs & l.regs), slots: slots | (r.slots & l.slots) };
+            const later = this.restores.get(i.id!) ?? live;
+            for (const x of i.list!) if (x === "bc") live[0] |= later[0] & BC;
+            else if (this.has(later, x)) this.add(live, x);
+            return;
         }
-        regs = liveBefore(i, regs);
-        const m = i.mem;
-        const b = m?.sym !== undefined ? this.bit.get(m.sym) : undefined;
-        if (b !== undefined) {
-            const writes = i.op === "sta" || i.op === "shld" || (i.a === "m" && (i.op === "mov" || i.op === "mvi"));
-            if (!writes) slots |= b;
-            else if (m!.n === 0 && m!.size >= this.ctx.slots.get(m!.sym!)!) slots &= ~b;
+        live[0] = liveBefore(i, live[0]);
+        if (this.slots) {
+            const m = i.mem;
+            if (m?.sym !== undefined && this.bit.has(m.sym)) {
+                const writes = i.op === "sta" || i.op === "shld" || (i.a === "m" && (i.op === "mov" || i.op === "mvi"));
+                if (!writes) this.add(live, m.sym);
+                else if (m.n === 0 && m.size >= this.slots.get(m.sym)!) this.drop(live, m.sym);
+            }
+            i.argSlots?.forEach((x) => this.add(live, x));
         }
-        for (const s of i.argSlots ?? []) slots |= this.bit.get(s) ?? 0n;
-        if (i.asm !== undefined && (i.op === "raw" || i.op === "pchl" || (i.op === "jmp" && !this.labels.has(i.to!)))) regs |= ALL;
-        return { regs, slots };
-    }
-
-    isLiveSlot(m: Mem, k: number): boolean {
-        const b = m.sym !== undefined ? this.bit.get(m.sym) : undefined;
-        return b === undefined || (this.after[k].slots & b) !== 0n;
+        if (i.asm !== undefined && (i.op === "raw" || i.op === "pchl" || (i.op === "jmp" && !this.labels.has(i.to!)))) live[0] |= ALL;
     }
 }
+// Instructions after which the next one is not all that can follow.
+const ends = new Set(["jmp", "ret", "hlt", "pchl", "jz", "jnz", "jc", "jnc", "jm", "jp", "jpe", "jpo"]);
 
 // Instructions whose only effect is on registers and flags.
 const pureOps = new Set([
@@ -196,79 +228,104 @@ const pureOps = new Set([
     "xri", "ori", "cpi", "inr", "dcr", "inx", "dcx", "dad", "rlc", "rrc", "ral", "rar", "cma", "stc", "cmc", "daa", "xchg", "nop",
 ]);
 
+// The liveness of the code a pass was given last is often what the next one needs.
+let latest: { code: Ins[]; lv: Liveness; slots: boolean } | undefined;
+function liveness(code: Ins[], slots?: Map<string, number>): Liveness {
+    if (latest?.code === code && (latest.slots || !slots)) return latest.lv;
+    const lv = new Liveness(code, slots);
+    latest = { code, lv, slots: slots !== undefined };
+    return lv;
+}
+
 function removeDead(code: Ins[], ctx: OptContext): Ins[] {
-    const lv = new Liveness(code, ctx);
+    const lv = liveness(code, ctx.slots);
     const out: Ins[] = [];
-    let live: Live = { regs: 0, slots: 0n };
+    const live = lv.none(); // after i, then before it
     for (let k = code.length - 1; k >= 0; k--) {
         const i = code[k];
-        const after = lv.out(i, live);
+        lv.out(i, live);
         if (i.asm === undefined && !i.vol && !i.mem?.vol && i.a !== "sp") {
             const store = i.a === "m" || i.op === "sta" || i.op === "shld" || i.op === "stax";
-            const slotDead = i.mem?.sym !== undefined && lv.bit.has(i.mem.sym) && (after.slots & lv.bit.get(i.mem.sym)!) === 0n;
+            const slotDead = i.mem?.sym !== undefined && ctx.slots.has(i.mem.sym) && !lv.has(live, i.mem.sym);
             const e = effects(i);
             // pop a / push a pairs are handled by the peepholes.
-            if (store ? slotDead && (e.defs & after.regs) === 0 && i.op !== "call" : pureOps.has(i.op) && (e.defs & after.regs) === 0) {
-                live = after;
-                continue;
-            }
-            if (i.op === "mov" && i.a === i.b) {
-                live = after;
-                continue;
-            }
+            if (store ? slotDead && (e.defs & live[0]) === 0 && i.op !== "call" : pureOps.has(i.op) && (e.defs & live[0]) === 0) continue;
+            if (i.op === "mov" && i.a === i.b) continue;
         }
         out.push(i);
-        live = lv.before(i, after);
+        lv.before(i, live);
     }
-    return out.reverse();
+    return unlessSame(out.reverse(), code);
 }
 
 // ---------------------------------------------------------------- values
 
+// A value is a number: -1 to -256 are the bytes 0 to 255; below that are the
+// halves of addresses, two for every place; the others are not known, only
+// that the same number is the same value.
+type Value = number;
 let fresh = 0;
-const unknown = () => "v" + ++fresh;
-type Regs = Record<string, string>;
+const unknown = (): Value => ++fresh;
+type Regs = Record<string, Value>;
 interface State {
     r: Regs;
-    mem: Map<string, string>;
-    stack: [string, string][];
-    z?: string; // the value Z and S describe
+    // What the bytes of memory hold: private slots, and the rest, which a
+    // store through a pointer may change.
+    own: Map<number, Value>;
+    mem: Map<number, Value>;
+    stack: [Value, Value][];
+    z?: Value; // the value Z and S describe
     cy0: boolean; // CY is known to be 0
 }
 const REGS = ["a", "b", "c", "d", "e", "h", "l"];
 const pairRegs: Record<string, [string, string]> = { b: ["b", "c"], d: ["d", "e"], h: ["h", "l"] };
-const newState = (): State => ({ r: Object.fromEntries(REGS.map((r) => [r, unknown()])), mem: new Map(), stack: [], cy0: false });
-const copy = (s: State): State => ({ r: { ...s.r }, mem: new Map(s.mem), stack: s.stack.slice(), z: s.z, cy0: s.cy0 });
+// A place is a symbol (or none) plus an offset, numbered as they turn up.
+let places: { sym?: string; n: number }[] = [];
+let placeOf = new Map<string | undefined, Map<number, number>>();
+function place(m: Mem | Imm, d = 0): number {
+    let of = placeOf.get(m.sym);
+    if (!of) placeOf.set(m.sym, (of = new Map()));
+    let p = of.get(m.n + d);
+    if (p === undefined) of.set(m.n + d, (p = places.push({ sym: m.sym, n: m.n + d }) - 1));
+    return p;
+}
+const newState = (): State => ({ r: Object.fromEntries(REGS.map((r) => [r, unknown()])), own: new Map(), mem: new Map(), stack: [], cy0: false });
+const copy = (s: State): State => ({ r: { ...s.r }, own: new Map(s.own), mem: new Map(s.mem), stack: s.stack.slice(), z: s.z, cy0: s.cy0 });
 
 // Where two paths join. A place keeps its value when both paths agree on it;
 // otherwise places that are equal to each other on both paths, such as A and
 // the variable just stored from it in each branch, share a new value.
 function meet(x: State, y: State): State {
-    const joined = new Map<string, string>();
-    const both = (a: string, b: string) => {
+    const joined = new Map<number, Value>();
+    const both = (a: Value, b: Value) => {
         if (a === b) return a;
-        const key = `${a} ${b}`;
+        const key = a * 2 ** 26 + b;
         let id = joined.get(key);
         if (id === undefined) joined.set(key, (id = unknown()));
         return id;
     };
     const r: Regs = {};
     for (const k of REGS) r[k] = both(x.r[k], y.r[k]);
-    const mem = new Map<string, string>();
-    for (const [k, v] of x.mem) {
-        const w = y.mem.get(k);
-        if (w !== undefined) mem.set(k, both(v, w));
-    }
-    const stack: [string, string][] = [];
+    const shared = (a: Map<number, Value>, b: Map<number, Value>) => {
+        const m = new Map<number, Value>();
+        for (const [k, v] of a) {
+            const w = b.get(k);
+            if (w !== undefined) m.set(k, both(v, w));
+        }
+        return m;
+    };
+    const own = shared(x.own, y.own);
+    const mem = shared(x.mem, y.mem);
+    const stack: [Value, Value][] = [];
     if (x.stack.length === y.stack.length) x.stack.forEach((p, n) => stack.push([both(p[0], y.stack[n][0]), both(p[1], y.stack[n][1])]));
-    return { r, mem, stack, z: x.z !== undefined && y.z !== undefined ? both(x.z, y.z) : undefined, cy0: x.cy0 && y.cy0 };
+    return { r, own, mem, stack, z: x.z !== undefined && y.z !== undefined ? both(x.z, y.z) : undefined, cy0: x.cy0 && y.cy0 };
 }
 
 // The same state with new names for the values that are not constants.
-const isConst = (id: string) => id[0] === "#" || id[0] === "<" || id[0] === ">";
+const isConst = (id: Value) => id < 0;
 function renamed(s: State): State {
-    const names = new Map<string, string>();
-    const name = (id: string) => {
+    const names = new Map<Value, Value>();
+    const name = (id: Value) => {
         if (isConst(id)) return id;
         let n = names.get(id);
         if (n === undefined) names.set(id, (n = unknown()));
@@ -276,28 +333,43 @@ function renamed(s: State): State {
     };
     const r: Regs = {};
     for (const k of REGS) r[k] = name(s.r[k]);
-    return { r, mem: new Map([...s.mem].map(([k, v]) => [k, name(v)])), stack: s.stack.map(([a, b]) => [name(a), name(b)]), z: s.z === undefined ? undefined : name(s.z), cy0: s.cy0 };
+    const all = (m: Map<number, Value>) => {
+        const to = new Map<number, Value>();
+        for (const [k, v] of m) to.set(k, name(v));
+        return to;
+    };
+    return { r, own: all(s.own), mem: all(s.mem), stack: s.stack.map(([a, b]) => [name(a), name(b)]), z: s.z === undefined ? undefined : name(s.z), cy0: s.cy0 };
 }
 // Variables in memory whose value is nowhere else say nothing.
 function dropLone(s: State) {
-    const seen = new Map<string, number>();
-    const all = [...Object.values(s.r), ...s.mem.values(), ...s.stack.flat(), ...(s.z === undefined ? [] : [s.z])];
-    for (const id of all) seen.set(id, (seen.get(id) ?? 0) + 1);
-    for (const [k, id] of s.mem) if (!isConst(id) && seen.get(id) === 1) s.mem.delete(k);
+    const seen = new Set<Value>();
+    const twice = new Set<Value>();
+    const see = (id: Value) => void (seen.has(id) ? twice.add(id) : seen.add(id));
+    for (const k of REGS) see(s.r[k]);
+    for (const [a, b] of s.stack) see(a), see(b);
+    if (s.z !== undefined) see(s.z);
+    s.own.forEach(see);
+    s.mem.forEach(see);
+    for (const m of [s.own, s.mem]) for (const [k, id] of m) if (!isConst(id) && !twice.has(id)) m.delete(k);
 }
 // Is everything that x says about constants and equal places true in y too?
 function holds(x: State, y: State): boolean {
-    const match = new Map<string, string>();
-    const same = (a: string, b: string | undefined) => {
+    const match = new Map<Value, Value>();
+    const same = (a: Value, b: Value | undefined) => {
         if (b === undefined) return false;
         if (isConst(a)) return a === b;
         const old = match.get(a);
         if (old === undefined) match.set(a, b);
         return old === undefined || old === b;
     };
+    const within = (a: Map<number, Value>, b: Map<number, Value>) => {
+        for (const [k, v] of a) if (!same(v, b.get(k))) return false;
+        return true;
+    };
     return (
         REGS.every((k) => same(x.r[k], y.r[k])) &&
-        [...x.mem].every(([k, v]) => same(v, y.mem.get(k))) &&
+        within(x.own, y.own) &&
+        within(x.mem, y.mem) &&
         x.stack.length === y.stack.length &&
         x.stack.every((p, n) => same(p[0], y.stack[n][0]) && same(p[1], y.stack[n][1])) &&
         (x.z === undefined || same(x.z, y.z)) &&
@@ -305,35 +377,40 @@ function holds(x: State, y: State): boolean {
     );
 }
 
-const byteId = (n: number) => "#" + (n & 0xff);
-function immIds(i: Imm): [string, string] {
-    return i.sym === undefined ? [byteId(i.n >> 8), byteId(i.n)] : [`>${i.sym}|${i.n}`, `<${i.sym}|${i.n}`];
+const byteId = (n: number): Value => -1 - (n & 0xff);
+const isByte = (id: Value) => id < 0 && id >= -256;
+const byteOf = (id: Value) => -1 - id;
+const half = (p: number, part: "lo" | "hi"): Value => -257 - 2 * p - (part === "hi" ? 1 : 0);
+function immIds(i: Imm): [Value, Value] {
+    if (i.sym === undefined) return [byteId(i.n >> 8), byteId(i.n)];
+    const p = place(i);
+    return [half(p, "hi"), half(p, "lo")];
 }
-function immId(i: Imm): string {
+function immId(i: Imm): Value {
     if (i.sym === undefined) return byteId(i.part === "hi" ? i.n >> 8 : i.n);
-    return `${i.part === "hi" ? ">" : "<"}${i.sym}|${i.n}`;
+    return half(place(i), i.part === "hi" ? "hi" : "lo");
 }
-function pairImm(hi: string, lo: string): Imm | undefined {
-    if (hi[0] === "#" && lo[0] === "#") return { n: (+hi.slice(1) << 8) | +lo.slice(1) };
-    if (hi[0] === ">" && lo[0] === "<" && hi.slice(1) === lo.slice(1)) {
-        const [sym, n] = lo.slice(1).split("|");
-        return { sym, n: +n };
-    }
+// The number or address in a pair, if it is known.
+function pairImm(hi: Value, lo: Value): Imm | undefined {
+    if (isByte(hi) && isByte(lo)) return { n: (byteOf(hi) << 8) | byteOf(lo) };
+    if (lo < -256 && hi === lo - 1 && (-257 - lo) % 2 === 0) return { ...places[(-257 - lo) / 2] };
 }
-const keyOf = (m: Mem | Imm, d = 0) => `${m.sym ?? ""}|${m.n + d}`;
 
 // At the top of a loop the pass first believes what holds on entry, and checks
 // that at every jump back. What turns out wrong is given up and the pass runs
 // again, until all it believed is true; only that run counts.
 const MAX_RUNS = 12;
 function trackValues(code: Ins[], ctx: OptContext): Ins[] {
-    const lv = new Liveness(code, ctx);
+    fresh = 0;
+    places = [];
+    placeOf = new Map();
+    const lv = liveness(code);
     const believed = new Map<string, State>();
     for (let n = 0; n < MAX_RUNS; n++) {
         const out = trackOnce(code, ctx, lv, believed);
-        if (out) return out;
+        if (out) return unlessSame(out, code);
     }
-    return trackOnce(code, ctx, lv, undefined)!;
+    return unlessSame(trackOnce(code, ctx, lv, undefined)!, code);
 }
 
 // One run. "believed" has what is still thought to hold at the labels that are
@@ -356,18 +433,57 @@ function trackOnce(code: Ins[], ctx: OptContext, lv: Liveness, believed: Map<str
     const saved = new Map<number, State>();
     let s: State | null = newState();
     const out: Ins[] = [];
-    const privateSlot = (k: string) => ctx.slots.has(k.slice(0, k.indexOf("|")));
+    const isPrivate = (m: Mem | Imm) => m.sym !== undefined && ctx.slots.has(m.sym);
     // The value of HL after "dad" from the values of the two pairs; the same
     // operands give the same sum. With make false, undefined when unseen.
-    const sums = new Map<string, [string, string]>();
-    function sum(h: string, l: string, h2: string, l2: string, make?: true): [string, string];
-    function sum(h: string, l: string, h2: string, l2: string, make: boolean): [string, string] | [undefined, undefined];
-    function sum(h: string, l: string, h2: string, l2: string, make = true) {
-        const key = [`${h}.${l}`, `${h2}.${l2}`].sort().join("+");
-        let v = sums.get(key);
-        if (!v && make) sums.set(key, (v = [unknown(), unknown()]));
+    const sums = new Map<number, Map<number, [Value, Value]>>();
+    function sum(h: Value, l: Value, h2: Value, l2: Value, make?: true): [Value, Value];
+    function sum(h: Value, l: Value, h2: Value, l2: Value, make: boolean): [Value, Value] | [undefined, undefined];
+    function sum(h: Value, l: Value, h2: Value, l2: Value, make = true) {
+        const [p, q] = [h * 2 ** 26 + l, h2 * 2 ** 26 + l2];
+        const [from, to] = p < q ? [p, q] : [q, p];
+        let v = sums.get(from)?.get(to);
+        if (!v && make) {
+            if (!sums.has(from)) sums.set(from, new Map());
+            sums.get(from)!.set(to, (v = [unknown(), unknown()]));
+        }
         return v ?? [undefined, undefined];
     }
+
+    // The state before the instruction looked at, and the registers live after it.
+    let st: State = s;
+    let r = st.r;
+    let live = 0;
+    const dead = (m: number) => (live & m) === 0;
+
+    const setFlags = (id: Value | undefined, cy0 = false) => {
+        st.z = id;
+        st.cy0 = cy0;
+    };
+    const forget = () => st.mem.clear();
+    const memOf = (m: Mem) => (isPrivate(m) ? st.own : st.mem);
+    const known = (m: Mem, d = 0) => memOf(m).get(place(m, d));
+    const store = (m: Mem | undefined, ids: Value[]) => {
+        if (!m) return forget();
+        // A store to one symbol can still overlap others only through an
+        // address constant without a symbol.
+        if (m.sym === undefined) forget();
+        ids.forEach((id, d) => (m.vol ? memOf(m).delete(place(m, d)) : memOf(m).set(place(m, d), id)));
+    };
+    const load = (m: Mem | undefined, d = 0): Value => {
+        if (!m || m.vol) return unknown();
+        const [mem, p] = [memOf(m), place(m, d)];
+        let id = mem.get(p);
+        if (id === undefined) mem.set(p, (id = unknown()));
+        return id;
+    };
+    // What M points at: the annotation, or HL when it holds a constant.
+    const mref = (i: Ins): Mem | undefined => {
+        if (i.mem) return i.mem;
+        const p = pairImm(r.h, r.l);
+        return p && p.sym !== undefined ? { sym: p.sym, n: p.n, size: 1 as const, vol: i.vol } : undefined;
+    };
+    const holder = (id: Value, except?: string) => REGS.find((x) => x !== except && r[x] === id);
 
     for (let k = 0; k < code.length; k++) {
         const i = code[k];
@@ -395,38 +511,7 @@ function trackOnce(code: Ins[], ctx: OptContext, lv: Liveness, believed: Map<str
                 continue;
             }
         }
-        const st: State = s;
-        const r = st.r;
-        const live = lv.after[k].regs;
-        const dead = (m: number) => (live & m) === 0;
-
-        const setFlags = (id: string | undefined, cy0 = false) => {
-            st.z = id;
-            st.cy0 = cy0;
-        };
-        const forget = () => {
-            for (const key of [...st.mem.keys()]) if (!privateSlot(key)) st.mem.delete(key);
-        };
-        const store = (m: Mem | undefined, ids: string[]) => {
-            if (!m) return forget();
-            // A store to one symbol can still overlap others only through an
-            // address constant without a symbol.
-            if (m.sym === undefined) forget();
-            ids.forEach((id, d) => (m.vol ? st.mem.delete(keyOf(m, d)) : st.mem.set(keyOf(m, d), id)));
-        };
-        const load = (m: Mem | undefined, d = 0): string => {
-            if (!m || m.vol) return unknown();
-            const key = keyOf(m, d);
-            let id = st.mem.get(key);
-            if (id === undefined) st.mem.set(key, (id = unknown()));
-            return id;
-        };
-        // What M points at: the annotation, or HL when it holds a constant.
-        const mref = (): Mem | undefined => i.mem ?? (() => {
-            const p = pairImm(r.h, r.l);
-            return p && p.sym !== undefined ? { sym: p.sym, n: p.n, size: 1 as const, vol: i.vol } : undefined;
-        })();
-        const holder = (id: string, except?: string) => REGS.find((x) => x !== except && r[x] === id);
+        [st, r, live] = [s, s.r, lv.regs(k)];
 
         if (i.asm !== undefined || i.op === "raw") {
             const e = effects(i);
@@ -443,10 +528,10 @@ function trackOnce(code: Ins[], ctx: OptContext, lv: Liveness, believed: Map<str
         switch (i.op) {
             case "mov": {
                 if (i.a === "m") {
-                    store(mref(), [r[i.b!]]);
+                    store(mref(i), [r[i.b!]]);
                     break;
                 }
-                const id = i.b === "m" ? load(mref()) : r[i.b!];
+                const id = i.b === "m" ? load(mref(i)) : r[i.b!];
                 if (r[i.a!] === id && !i.vol) continue;
                 if (i.b === "m" && !i.vol) {
                     const h = holder(id);
@@ -462,7 +547,7 @@ function trackOnce(code: Ins[], ctx: OptContext, lv: Liveness, believed: Map<str
             case "mvi": {
                 const id = immId(i.imm!);
                 if (i.a === "m") {
-                    store(mref(), [id]);
+                    store(mref(i), [id]);
                     const h = holder(id);
                     if (h && !i.vol) {
                         out.push({ ...mov("m", h), mem: i.mem });
@@ -495,12 +580,12 @@ function trackOnce(code: Ins[], ctx: OptContext, lv: Liveness, believed: Map<str
                         continue;
                     }
                 }
-                if (before[0] === hi || (lo[0] === "#" && hi[0] === "#" && before[1] === lo)) {
+                if (before[0] === hi || (isByte(lo) && isByte(hi) && before[1] === lo)) {
                     const [reg, id, part] = before[0] === hi ? [rl, lo, "lo" as const] : [rh, hi, "hi" as const];
-                    r[reg] = "";
+                    r[reg] = 0; // not from itself
                     const h = holder(id);
                     r[reg] = id;
-                    out.push(h ? mov(reg, h) : i.imm!.sym === undefined ? mvi(reg, +id.slice(1)) : mvi(reg, { ...i.imm!, part }));
+                    out.push(h ? mov(reg, h) : i.imm!.sym === undefined ? mvi(reg, byteOf(id)) : mvi(reg, { ...i.imm!, part }));
                     continue;
                 }
                 break;
@@ -522,7 +607,7 @@ function trackOnce(code: Ins[], ctx: OptContext, lv: Liveness, believed: Map<str
                 break;
             }
             case "sta": {
-                if (!i.mem!.vol && st.mem.get(keyOf(i.mem!)) === r.a) continue;
+                if (!i.mem!.vol && known(i.mem!) === r.a) continue;
                 store(i.mem, [r.a]);
                 break;
             }
@@ -531,11 +616,11 @@ function trackOnce(code: Ins[], ctx: OptContext, lv: Liveness, believed: Map<str
                 const hi = load(i.mem, 1);
                 // lhld x; dad b/d once more, with the sum still in a pair
                 const n = code[k + 1];
-                if (n?.op === "dad" && (n.a === "b" || n.a === "d") && n.asm === undefined && (lv.after[k + 1].regs & CY) === 0) {
+                if (n?.op === "dad" && (n.a === "b" || n.a === "d") && n.asm === undefined && (lv.regs(k + 1) & CY) === 0) {
                     const [sh, sl] = sum(hi, lo, r[pairRegs[n.a][0]], r[pairRegs[n.a][1]], false);
                     if (sh !== undefined) {
                         const at = (["h", "d", "b"] as const).find((p) => r[pairRegs[p][0]] === sh && r[pairRegs[p][1]] === sl);
-                        if (at === "h" || (at === "d" && dead(DE) && (lv.after[k + 1].regs & DE) === 0) || at === "b") {
+                        if (at === "h" || (at === "d" && dead(DE) && (lv.regs(k + 1) & DE) === 0) || at === "b") {
                             if (at === "d") {
                                 [r.d, r.e] = [r.h, r.l];
                                 out.push(ins("xchg"));
@@ -575,7 +660,7 @@ function trackOnce(code: Ins[], ctx: OptContext, lv: Liveness, believed: Map<str
                 break;
             }
             case "shld": {
-                if (!i.mem!.vol && st.mem.get(keyOf(i.mem!)) === r.l && st.mem.get(keyOf(i.mem!, 1)) === r.h) continue;
+                if (!i.mem!.vol && known(i.mem!) === r.l && known(i.mem!, 1) === r.h) continue;
                 store(i.mem, [r.l, r.h]);
                 break;
             }
@@ -592,11 +677,11 @@ function trackOnce(code: Ins[], ctx: OptContext, lv: Liveness, believed: Map<str
             case "xra":
             case "sub":
                 if (i.a === "a") {
-                    if (r.a === "#0" && dead(FLAGS)) continue;
-                    r.a = "#0";
-                    setFlags("#0", true);
+                    if (r.a === byteId(0) && dead(FLAGS)) continue;
+                    r.a = byteId(0);
+                    setFlags(r.a, true);
                 } else {
-                    if (i.a === "m") load(mref());
+                    if (i.a === "m") load(mref(i));
                     r.a = unknown();
                     setFlags(r.a, i.op === "xra");
                 }
@@ -635,10 +720,10 @@ function trackOnce(code: Ins[], ctx: OptContext, lv: Liveness, believed: Map<str
             case "dcr": {
                 const cy0 = st.cy0;
                 const id = unknown();
-                if (i.a === "m") store(mref(), [id]);
+                if (i.a === "m") store(mref(i), [id]);
                 else {
                     const d = i.op === "inr" ? 1 : -1;
-                    r[i.a!] = r[i.a!][0] === "#" ? byteId(+r[i.a!].slice(1) + d) : id;
+                    r[i.a!] = isByte(r[i.a!]) ? byteId(byteOf(r[i.a!]) + d) : id;
                 }
                 setFlags(i.a === "m" ? id : r[i.a!], cy0);
                 break;
@@ -671,7 +756,7 @@ function trackOnce(code: Ins[], ctx: OptContext, lv: Liveness, believed: Map<str
                 st.cy0 = false;
                 break;
             case "cma":
-                r.a = r.a[0] === "#" ? byteId(~+r.a.slice(1)) : unknown();
+                r.a = isByte(r.a) ? byteId(~byteOf(r.a)) : unknown();
                 break;
             case "push":
                 st.stack.push(i.a === "psw" ? [r.a, unknown()] : [r[pairRegs[i.a!][0]], r[pairRegs[i.a!][1]]]);
@@ -701,9 +786,10 @@ function trackOnce(code: Ins[], ctx: OptContext, lv: Liveness, believed: Map<str
                         r.c = old?.r.c ?? unknown();
                     } else
                         for (const d of [0, 1]) {
-                            const id = old?.mem.get(`${x}|${d}`);
-                            if (id) st.mem.set(`${x}|${d}`, id);
-                            else st.mem.delete(`${x}|${d}`);
+                            const p = place({ sym: x, n: d });
+                            const id = old?.own.get(p);
+                            if (id === undefined) st.own.delete(p);
+                            else st.own.set(p, id);
                         }
                 }
                 st.stack = old?.stack.slice() ?? [];
@@ -715,7 +801,7 @@ function trackOnce(code: Ins[], ctx: OptContext, lv: Liveness, believed: Map<str
                 setFlags(undefined);
                 if (i.stackArgs) st.stack = [];
                 if (!i.pure) forget();
-                if (i.reenters) st.mem.clear();
+                if (i.reenters) st.own.clear(), st.mem.clear();
                 break;
             }
             default: {
@@ -730,7 +816,7 @@ function trackOnce(code: Ins[], ctx: OptContext, lv: Liveness, believed: Map<str
         if (i.to !== undefined && (i.op === "jmp" || isCondJump(i)) && at.has(i.to) && !anything.has(i.to)) {
             if (at.get(i.to)! > k) {
                 const p = pending.get(i.to);
-                pending.set(i.to, p ? meet(p, st) : copy(st));
+                pending.set(i.to, p ? meet(p, st) : i.op === "jmp" ? st : copy(st));
             } else if (believed) {
                 const top = tops.get(i.to);
                 if (!top || !holds(top, st)) {
@@ -781,14 +867,14 @@ function forward(code: Ins[], lv: Liveness, from: number, map: Record<string, st
         }
         if (e.defs & originals()) return undefined;
         out.push(y);
-        for (const r of [...live]) if (e.defs & regMask[r] || (lv.after[j].regs & regMask[r]) === 0) live.delete(r);
+        for (const r of [...live]) if (e.defs & regMask[r] || (lv.regs(j) & regMask[r]) === 0) live.delete(r);
         if (!live.size) return { code: out, end: j };
     }
     return undefined;
 }
 
-function peephole(code: Ins[], ctx: OptContext): Ins[] {
-    const lv = new Liveness(code, ctx);
+function peephole(code: Ins[]): Ins[] {
+    const lv = liveness(code);
     const out: Ins[] = [];
     const plain = (i?: Ins): i is Ins => !!i && i.asm === undefined && i.op !== "label";
     for (let k = 0; k < code.length; k++) {
@@ -799,7 +885,7 @@ function peephole(code: Ins[], ctx: OptContext): Ins[] {
         }
         const n1 = code[k + 1];
         const n2 = code[k + 2];
-        const deadAfter = (d: number, m: number) => (lv.after[k + d].regs & m) === 0;
+        const deadAfter = (d: number, m: number) => (lv.regs(k + d) & m) === 0;
 
         if (plain(n1)) {
             if (i.op === "xchg" && n1.op === "xchg") {
@@ -937,7 +1023,7 @@ function peephole(code: Ins[], ctx: OptContext): Ins[] {
                 if (p.a !== i.a && ((mask | uses) & to) === 0) {
                     const [h1, l1] = pairRegs[i.a!];
                     const [h2, l2] = pairRegs[p.a!];
-                    if (((i.a === "h" && p.a === "d") || (i.a === "d" && p.a === "h")) && (lv.after[k].regs & pairMask[i.a!]) === 0) out.push(ins("xchg"));
+                    if (((i.a === "h" && p.a === "d") || (i.a === "d" && p.a === "h")) && (lv.regs(k) & pairMask[i.a!]) === 0) out.push(ins("xchg"));
                     else out.push(mov(h2, h1), mov(l2, l1));
                     code[j] = ins("nop");
                     continue;
@@ -971,36 +1057,49 @@ function peephole(code: Ins[], ctx: OptContext): Ins[] {
         if (((i.op === "ani" && value === 255) || ((i.op === "ori" || i.op === "xri") && value === 0)) && deadAfter(0, FLAGS)) continue;
         out.push(i);
     }
-    return out;
+    return unlessSame(out, code);
 }
 
 const size = (c: Ins[]) => c.reduce((n, i) => n + bytes(i), 0);
 const sig = (c: Ins[]) => c.length * 100000 + size(c);
 
+// Code that no pass changes any more.
+const settled = new WeakSet<Ins[]>();
+
 export function optimize(code: Ins[], ctx: OptContext): Ins[] {
+    if (settled.has(code)) return code;
     code = code.map((i) => ({ ...i }));
+    const passes = [cleanJumps, trackValues, removeDead, peephole];
+    // What each of them last saw and left as it was: no need to look again.
+    const seen: (Ins[] | undefined)[] = passes.map(() => undefined);
+    const run = (n: number) => {
+        if (seen[n] === code) return;
+        const out = passes[n](code, ctx);
+        if (out === code) seen[n] = code;
+        code = out;
+    };
     let last = -1;
     for (let round = 0; round < 12; round++) {
-        code = cleanJumps(code);
-        code = trackValues(code, ctx);
-        code = removeDead(code, ctx);
-        code = peephole(code, ctx);
+        passes.forEach((_, n) => run(n));
         const now = sig(code);
         if (now === last) break;
         last = now;
     }
-    return cleanJumps(removeDead(code, ctx));
+    run(2);
+    run(0);
+    if (seen.every((x) => x === code)) settled.add(code);
+    return code;
 }
 
 // Turns save/restore pairs into pushes and pops of what is really live, and
 // calls in tail position into jumps.
 export function finish(code: Ins[], ctx: OptContext, tailCalls: boolean): Ins[] {
-    const lv = new Liveness(code, ctx);
+    const lv = liveness(code, ctx.slots);
     const lists = new Map<number, string[]>();
     for (const i of code) {
         if (i.op !== "restore") continue;
         const live = lv.restores.get(i.id!)!;
-        lists.set(i.id!, i.list!.filter((x) => (x === "bc" ? (live.regs & BC) !== 0 : (live.slots & (lv.bit.get(x) ?? 0n)) !== 0n)));
+        lists.set(i.id!, i.list!.filter((x) => (x === "bc" ? (live[0] & BC) !== 0 : lv.has(live, x))));
     }
     const out: Ins[] = [];
     for (const i of code) {
@@ -1033,5 +1132,5 @@ export function finish(code: Ins[], ctx: OptContext, tailCalls: boolean): Ins[] 
             out[k] = { ...out[k], op: "jmp" };
             out.splice(k + 1, 1);
         }
-    return cleanJumps(out);
+    return unlessSame(cleanJumps(out), code);
 }
