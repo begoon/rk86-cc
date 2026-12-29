@@ -2,17 +2,21 @@
 // the host's C compiler (with 16-bit arithmetic spelled out), and must print
 // the same. Programs with odd seeds also use 32-bit integers; every third one is
 // small, about one to three subjects.
-//     bun test/fuzz.ts [count] [seed] [jobs] [small | registers | macros]
+//     bun test/fuzz.ts [count] [seed] [jobs] [small | registers | macros | formats]
 // With "small" as the last word all of them are: only seeds divisible by 3 are used.
 // With "registers" they are the programs of registers.ts, compiled in two
-// versions by this compiler alone. With "macros" they are about the preprocessor.
+// versions by this compiler alone. With "macros" they are about the preprocessor,
+// and with "formats" about sprintf and formats computed at run time. Most
+// programs are loaded at an odd address of their own.
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileReader } from "../src/node.ts";
+import { formatProgram, place } from "./formats.ts";
 import { macroProgram } from "./macros.ts";
 import { registerProgram } from "./registers.ts";
-import { exec } from "./util.ts";
+import { run } from "./sim.ts";
+import { build, exec } from "./util.ts";
 
 type W = "int" | "unsigned" | "long" | "unsigned long";
 type T = "char" | "signed char" | W;
@@ -1462,7 +1466,7 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
     }
 }
 
-const mode = ["small", "registers", "macros"].find((x) => x === process.argv.at(-1));
+const mode = ["small", "registers", "macros", "formats"].find((x) => x === process.argv.at(-1));
 const args = process.argv.slice(2, mode ? -1 : undefined);
 const step = mode === "small" ? 3 : 1;
 const count = +(args[0] ?? 200);
@@ -1489,11 +1493,14 @@ let bad = 0;
 let ran = 0;
 let slow = 0;
 // What the program prints when compiled by this compiler; undefined if it does not end.
-function print(source: string, header?: string): string | undefined {
+function print(source: string, n: number, header?: string): string | undefined {
     const files = fileReader();
     const reader: typeof files = { read: (name, from, system) => (header !== undefined && name === "part.h" ? { file: name, text: header } : files.read(name, from, system)) };
     try {
-        return exec(source, "", { stack: 0xf000, reader }).out;
+        const at = place(random(n ^ 0x5bd1e995), mode === "formats");
+        const o = build(source, { ...at, reader });
+        // a large program may not fit there
+        return (o.warnings.some((w) => w.includes("the program and its variables end at")) ? exec(source, "", { stack: 0xf000, reader }) : run(o.code, o.start)).out;
     } catch (e) {
         if (String(e).includes("still running")) return;
         return `${(e as Error).stack?.split("\n").slice(0, 4).join("\n")}`;
@@ -1513,15 +1520,16 @@ function registers(n: number) {
     const base = join(dir, `r${n}`);
     writeFileSync(base + ".plain.c", plain);
     writeFileSync(base + ".rk.c", machine);
-    const want = print(plain);
+    const want = print(plain, n);
     if (want === undefined) return void slow++;
     // a lost loop counter shows as a program that does not end
-    compare(n, base + ".rk.c", want, print(machine) ?? "still running");
+    compare(n, base + ".rk.c", want, print(machine, n) ?? "still running");
 }
 async function one(n: number) {
     if (mode === "registers") return registers(n);
     const macros = mode === "macros" ? macroProgram(random(n)) : undefined;
-    const { rk, host } = macros ? { rk: macros.source, host: macros.source } : generate(n, n % 2 === 1, n % 3 === 0);
+    const formats = mode === "formats" ? formatProgram(random(n)) : undefined;
+    const { rk, host } = formats ? { rk: formats, host: formats } : macros ? { rk: macros.source, host: macros.source } : generate(n, n % 2 === 1, n % 3 === 0);
     const base = join(dir, `p${n}`);
     if (macros) {
         mkdirSync(base + ".h");
@@ -1543,14 +1551,14 @@ async function one(n: number) {
     await p.exited;
     if (p.exitCode !== 0) return;
     const t = performance.now();
-    const got = print(rk, macros?.header);
+    const got = print(rk, n, macros?.header);
     if (got === undefined) return void slow++;
     const ms = performance.now() - t;
     if (ms > 8000) console.log(`seed ${n}: took ${Math.round(ms)} ms`);
     // , ## __VA_ARGS__ is not standard C: its space after the comma, and the
     // comma itself when the arguments expand to nothing, may differ.
     const same = (s: string) => (macros ? s.replace(/f\(0, /g, "f(0,").replaceAll("f(0,)", "f(0)") : s);
-    compare(n, base + ".rk.c", same(want), same(got));
+    compare(n, base + ".rk.c", same(formats ? want.replaceAll("\n", "\r\n") : want), same(got));
 }
 for (let n = +(job ?? 0); n < count; n += jobs) await one(seed + n * step);
 console.log(`${ran} programs compared, ${bad} differ, ${slow} too slow`);

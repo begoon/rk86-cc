@@ -25,6 +25,10 @@ fuzz-registers count="500" seed="1":
 fuzz-macros count="500" seed="1":
     bun test/fuzz.ts {{count}} {{seed}} 0 macros
 
+# sprintf, formats computed at run time, load addresses
+fuzz-formats count="500" seed="1":
+    bun test/fuzz.ts {{count}} {{seed}} 0 formats
+
 # compile a program into out/
 build file:
     bun bin/rk86-cc.ts {{file}} -l -v -o out/{{file_stem(file)}}.rk

@@ -574,3 +574,17 @@ describe("variables that share a register", () => {
     test("values set and used in a condition", () => expect(f("a = 4; if (n > 5 && (a = n)) see(1); b = a + 1; see(b); see(b); see(a); c = (n > 1 || (b = 8)) ? b : 0; see(c);")).toBe("5 5 4 5"));
     test("parameters that are never read", () => expect(output('void see(int v) { printf("%d ", v); } void f(int a, int b, int c) { see(c); see(c); see(b); }\nint main(void) { f(1, 2, 3); return 0; }').trim()).toBe("3 3 2"));
 });
+
+describe("a program and the end of memory", () => {
+    const warnings = (org: number, stack?: number, size = 300) => build(`char big[${size}]; int main(void) { big[5] = 1; return big[6]; }`, { org, stack }).warnings.map((w) => w.replace(/^.*end at \w+, /, ""));
+    test("below the stack", () => {
+        expect(warnings(0)).toEqual([]);
+        expect(warnings(0x7500)).toEqual(["too close to the stack at 7600h"]);
+    });
+    test("above it", () => {
+        expect(warnings(0x8000)).toEqual([]);
+        expect(warnings(0x8000, 0)).toEqual([]);
+        expect(warnings(0xf780)).toEqual(["past the start of the monitor at 0F800h"]);
+        expect(warnings(0x9000, undefined, 30000)).toEqual(["past the start of the monitor at 0F800h"]);
+    });
+});

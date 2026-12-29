@@ -33,6 +33,7 @@ export interface Output {
 }
 
 const MONITOR_PROMPT = 0xf86c;
+const MONITOR = 0xf800;
 
 // ---------------------------------------------------------------- one function
 
@@ -348,7 +349,11 @@ export function compile(source: string, file: string, opts: Options = {}): Outpu
 
     const warnings = [...parser.warnings];
     const top = stack || 0x7600;
-    if (final.end > top - 64) warnings.push(`${file}: warning: the program and its variables end at ${hex(final.end)}, too close to the stack at ${hex(top)}`);
+    // Above the stack a program can grow up to the monitor.
+    const where = `the program and its variables end at ${hex(Math.min(final.end, 0xffff))}`;
+    if (org >= top) {
+        if (final.end > MONITOR) warnings.push(`${file}: warning: ${where}, past the start of the monitor at ${hex(MONITOR)}`);
+    } else if (final.end > top - 64) warnings.push(`${file}: warning: ${where}, too close to the stack at ${hex(top)}`);
     const names: Record<string, string> = { b: "B", c: "C", bc: "BC" };
     return {
         asm: final.asm,

@@ -119,3 +119,23 @@ jobs:
           seed=$((50000000 + GITHUB_RUN_NUMBER * 500))
           echo "seeds $seed to $((seed + 499))"
           bun test/fuzz.ts 500 "$seed" 4 macros
+
+  # 500 programs about sprintf, formats computed at run time and load addresses.
+  fuzz-formats:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      - name: Fuzz formatted output
+        run: |
+          seed=$((70000000 + GITHUB_RUN_NUMBER * 500))
+          echo "seeds $seed to $((seed + 499))"
+          bun test/fuzz.ts 500 "$seed" 4 formats

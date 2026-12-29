@@ -150,8 +150,10 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 ## 28. Release 0.6.0 (done)
 - What landed since 0.5.3: the preprocessor and declaration fixes above. Some programs with mistakes that went unnoticed are now refused.
 
-## 29. Fuzz `sprintf`, run-time formats and the load address
-- No random program calls `sprintf`, passes a format computed at run time, or is built with `--org`.
+## 29. Fuzz `sprintf`, run-time formats and the load address (done)
+- `test/formats.ts` writes programs about `sprintf`, `snprintf`, the `v` functions and `printf`, with literal formats and with ones chosen or put together at run time: `just fuzz-formats`, and 500 on every push. Every kind of random program is now loaded at various addresses, these also above the stack.
+- No program differed. One false message was fixed: a program loaded above the stack was always told that it is too close to it. It is now told when it runs into the monitor.
+- Nineteen of twenty mistakes put back one at a time are noticed; a digit buffer one byte too short is not.
 
 ## 30. Faster value tracking and liveness
 - Profile Lantern and Tally first. The generated code must stay the same byte for byte.
