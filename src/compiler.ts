@@ -127,7 +127,7 @@ function allocate(prog: Program, info: FuncInfo, done: Map<Sym, FuncCode>, order
         const hot = def.locals
             .filter((s) => !s.escaped && isScalar(s.t) && sizeOf(s.t) <= 2 && !s.t.vol && !(s.onStack && !s.param) && heat.has(s.asm))
             .sort((x, y) => heat.get(y.asm)! - heat.get(x.asm)!)
-            .slice(0, 8);
+            .slice(0, 12);
         // Variables of separate blocks, or never needed at the same time, can share a register.
         const conflict = conflicts(def);
         const overlap = (a: Sym, b: Sym) => a.scope![0] < b.scope![1] && b.scope![0] < a.scope![1] && (!conflict || conflict(a, b));

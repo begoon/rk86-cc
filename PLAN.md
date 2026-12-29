@@ -159,8 +159,9 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 - Compiling takes 43% of the time it took: Lantern 0.6 s instead of 1.2, a large random program about 2.5 s instead of 5.5. The code is the same byte for byte in 754 programs: the examples, the kernels and every kind of random program.
 - Values and places are numbers instead of strings, live slots are bits in an integer array, and the liveness pass skips stretches where nothing changed. A pass that changes nothing gives back the array it got, so it is not run again on code it has already left alone; that was the largest gain.
 
-## 31. A wider register search
-- Only after 30: it gave Lantern 0.3% and `life` 2%, but compiling took 70% longer (20).
+## 31. A wider register search (done)
+- Twelve variables of a function are tried for registers instead of eight: Lantern 0.4% faster, `life` 2.2%, Tally the same. Compiling takes 16% longer on large random programs and no longer on the examples.
+- More orders of trying them, or a wider search while loops are compared, gained nothing more.
 
 ## 32. A third real program
 - A text editor: long strings, `memmove`, the heap and tape files, which a game and a spreadsheet use little. Fix whatever it uncovers.
