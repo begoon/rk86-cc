@@ -163,8 +163,12 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 - Twelve variables of a function are tried for registers instead of eight: Lantern 0.4% faster, `life` 2.2%, Tally the same. Compiling takes 16% longer on large random programs and no longer on the examples.
 - More orders of trying them, or a wider search while loops are compared, gained nothing more.
 
-## 32. A third real program
-- A text editor: long strings, `memmove`, the heap and tape files, which a game and a spreadsheet use little. Fix whatever it uncovers.
+## 32. A third real program (done)
+- Folio, a text editor: `examples/folio.c`, 9 KB. The text is in a gap buffer; what can be undone and the clipboard are on the heap; files on tape have a sum in every record. `test/examples.test.ts` compares it with the host build, screen by screen.
+- What it uncovered: no wrong code and nothing missing in the language, but slow library functions. `memchr` is now in assembler, `strstr` no longer calls `strncmp` at every character, and `isalpha`, `isalnum` and `isxdigit` call nothing. Finding and replacing 38 words in 7 KB went from 2.5 s to 1.8 s with them, counting the words from 2.1 s to 1.4 s.
+- 246 random sessions of 40 to 45 commands matched the host. In 400 more the screen, the counters and undo were checked against the text itself, which found a mistake in the editor: replacing in several lines drew only the last one.
+- Weak code it showed: a function of one line, such as `is_word` or `place`, costs more to call than to run. Such functions could be put in place of their calls.
+- Left: a real machine, and the rk86.ru catalog.
 
 ## 33. More language, only when a program needs it
 - `typeof` and `_Generic` are settled at compile time, so they are cheap. `setjmp` needs care with variables in B and C. Bit-fields are the largest and the least useful here.

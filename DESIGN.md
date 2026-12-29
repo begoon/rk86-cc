@@ -182,8 +182,9 @@ stubs deliberately destroy every register they are allowed to.
 `test/struct.test.ts` covers structs passed and returned by value,
 `test/library.test.ts` the heap, string, number and sorting functions.
 `test/examples.test.ts` runs the examples. The host's C compiler also builds
-Lantern and Tally, with the stand-in `test/host/rk86.h`, and the two must print
-the same: the computer plays the game, scripts of keys work the spreadsheet.
+Lantern, Tally and Folio, with the stand-in `test/host/rk86.h`, and the two must
+print the same: the computer plays the game, scripts of keys work the spreadsheet
+and the editor.
 
 `test/fuzz.ts` writes random programs (those with odd seeds use longs, every third is small), with functions
 that take and return structs (half of them of one or two bytes), compiles each with this compiler and

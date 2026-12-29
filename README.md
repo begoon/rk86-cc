@@ -66,7 +66,9 @@ In the source tree, `just run examples/snake.c` compiles and runs an example.
 `examples/lantern.c` is a complete game of about 500 lines: a dark maze with
 keys, an exit, a lamp that burns down and monsters; D on its title screen lets
 the computer play. `examples/tally.c` is a spreadsheet of about 850 lines, with
-formulas, copying that adjusts references, and saving to tape.
+formulas, copying that adjusts references, and saving to tape. `examples/folio.c` is
+a text editor of about 740 lines: undo, cutting and pasting, find and replace,
+filling paragraphs, and files on tape.
 
 ## The language
 

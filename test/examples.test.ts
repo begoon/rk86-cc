@@ -100,3 +100,53 @@ describe.skipIf(!hasCc)("tally does the same as on the host", () => {
     });
     test("a sheet comes back from the tape", () => expect(last("\tX\tS \tN\tL")).toEqual(last("\tX").with(1, "LOADED.")));
 });
+
+describe.skipIf(!hasCc)("folio does the same as on the host", () => {
+    let folio: (input: string) => string;
+    beforeAll(() => void (folio = onBoth("folio", { TRACE: "1" })), 30_000);
+    const ctrl = (c: string) => String.fromCharCode(c.charCodeAt(0) - 64);
+    // the last screen as lines: the status, the messages, the text
+    const last = (keys: string) => folio(keys + "\tQY").match(/(?:[^\n]{64}\|\r\n){25}/g)!.at(-1)!.split("|\r\n").map((x) => x.trimEnd());
+    const text = (keys: string) => last(keys).slice(2, 24).join("\n").trimEnd();
+    const example = "\tE";
+
+    test("typing, rubbing out, new lines that keep the indent", () => {
+        expect(text("ONE\r  TWO\rTHREX\x7fE")).toBe("ONE\n  TWO\n  THREE");
+        expect(text("ONE\rTWO\x19\x1f")).toBe("ONETWO");
+        expect(last("ABC\rDE")[0]).toBe("UNTITLED        *LINE 2/2  COLUMN 3  FREE 9994");
+    });
+    test("undoing goes back to the start", () => {
+        expect(text("ONE TWO\x7f\x7f\x7f" + ctrl("U"))).toBe("ONE TWO");
+        expect(text("ONE TWO\x7f\x7f\x7f" + ctrl("U") + ctrl("U"))).toBe("");
+        const changes = ctrl("K") + "NEW\r" + ctrl("T") + "\tRE\rOO\r" + "\x1a\x1a\tJ\tM\x1a\tX";
+        expect(text(example + changes)).not.toBe(text(example));
+        expect(text(example + changes + ctrl("U").repeat(12))).toBe(text(example));
+    });
+    test("finding and replacing", () => {
+        expect(last(example + "\tFBOOK\r")[0]).toBe("UNTITLED         LINE 3/11  COLUMN 34  FREE 9661");
+        expect(last(example + "\tFBOOK\r" + ctrl("F"))[0]).toContain("LINE 8/");
+        expect(last(example + "\tFBOOK\r" + ctrl("F") + ctrl("F"))[1]).toBe("FROM THE START.");
+        expect(last("A-B-C\r-D\tR-\r+++\r").slice(1, 4)).toEqual(["3 REPLACED.", "A+++B+++C", "+++D"]);
+        expect(text("A-B-C\r-D\tR-\r\r")).toBe("ABC\nD");
+    });
+    test("cutting, pasting and filling", () => {
+        expect(text("ONE\rTWO\r\x0c" + ctrl("B") + "\x1a\tX\x1a" + ctrl("V"))).toBe("TWO\nONE");
+        expect(text("AA  BB\rCC\r\rDD\x0c\tJ")).toBe("AA BB CC\n\nDD");
+        const words = Array.from({ length: 30 }, (_, k) => "W".repeat(1 + (k * 7) % 11));
+        const filled = text(words.join(" ") + "\tJ").split("\n");
+        expect(filled.join(" ")).toBe(words.join(" "));
+        filled.forEach((x, k) => expect(x.length <= 60 && (k + 1 === filled.length || x.length + 1 + filled[k + 1].split(" ")[0].length > 60)).toBe(true));
+    });
+    test("a long line moves sideways", () => expect(text("A".repeat(60) + "BCDEFGH")).toBe("A".repeat(28) + "BCDEFGH"));
+    test("every changed line is drawn", () => {
+        const change = "ONE\rTWO\rONE\tRO\r00\r";
+        for (const keys of [change, change + ctrl("U")]) expect(text(keys)).toBe(text(keys + "\x0c" + "\r\x7f"));
+    });
+    test("a text comes back from the tape", () => {
+        const big = example + "\x0c\tM\tG99\r\tC" + ctrl("V").repeat(7);
+        const loaded = last(big + "\tS\x1fBOOK\r \tL");
+        expect(loaded.slice(0, 2)).toEqual(["BOOK             LINE 1/81  COLUMN 1  FREE 7288", "LOADED."]);
+        expect(loaded.slice(2)).toEqual(last(big + "\x0c").slice(2));
+    });
+    test("no more fits than there is room for", () => expect(last(example + "\x0c\tM\tG99\r\tC" + ctrl("V").repeat(40))[1]).toBe("NO ROOM LEFT."));
+});
