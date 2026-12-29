@@ -170,13 +170,16 @@ Each step ends with unit tests, fuzzing on unused seeds, a run on the real monit
 - Weak code it showed: a function of one line, such as `is_word` or `place`, costs more to call than to run. Such functions could be put in place of their calls.
 - Left: a real machine, and the rk86.ru catalog.
 
-## 33. More language, only when a program needs it
+## 33. Release 0.6.1 (done)
+- What landed since 0.6.0: steps 29 to 32. No change to the language; programs may come out a little faster, and compiling takes less than half the time.
+
+## 34. More language, only when a program needs it
 - `typeof` and `_Generic` are settled at compile time, so they are cheap. `setjmp` needs care with variables in B and C. Bit-fields are the largest and the least useful here.
 
-## 34. More library, only when a program needs it
+## 35. More library, only when a program needs it
 - C8080 also has `time`, console and graphics functions. Block graphics would come first.
 
-## 35. Measure against C8080 again
+## 36. Measure against C8080 again
 - The rows of `RK86CC-vs-C8080.md` come from 0.1.0, 0.3.0, 0.5.0 and 0.5.1.
 
 ## Not planned
