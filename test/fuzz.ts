@@ -1076,7 +1076,7 @@ static i32 lmod_(i32 a, i32 b) { return b == -1 ? 0 : a % b; }
         const ops: (() => string)[] = [
             () => `P(SIGN(strcmp(s, t)));`, () => `P(SIGN(strncmp(s, t, ${rnd(6)})));`, () => `P(strlen(s) + strlen(t) * 10);`,
             () => `{ char *r = strchr(s, ${pick(["'a'", "'b'", "0", "' '"])}); AT(r, s); }`, () => `{ char *r = strrchr(s, ${pick(["'a'", "'b'", "0"])}); AT(r, s); }`,
-            () => "{ char *r = strstr(s, t); AT(r, s); }", () => "{ char *r = strpbrk(s, t); AT(r, s); }", () => "P(strspn(s, t)); P(strcspn(s, t));",
+            () => "{ char *r = strstr(s, t); AT(r, s); }", () => "{ char *r = strpbrk(s, t); AT(r, s); }", () => `{ char *r = memchr(s, ${pick(["*t", "97", "32"])}, ${pick(["0", "strlen(s)", "strlen(s) + 1"])}); AT(r, s); }`, () => "P(strspn(s, t)); P(strcspn(s, t));",
             () => `strcpy(out, s); strcat(out, t); strncat(out, s, ${rnd(5)}); printf("<%s> ", out);`,
             () => `memset(out, '#', 20); strncpy(out + 1, s, ${rnd(9)}); out[20] = 0; { @char@ k; for (k = 0; k < 20; k++) P(out[k]); }`,
             () => `{ @char@ k; for (k = 0; k < 30; k++) out[k] = k + 65; out[30] = 0; ${pick(["memmove", "memmove"])}(out + ${rnd(12)}, out + ${rnd(12)}, ${rnd(15)}); memcpy(out + 28, s, 1); out[29] = 0; printf("%s ", out); P(SIGN(memcmp(out, out + ${rnd(9)}, ${rnd(9)}))); }`,

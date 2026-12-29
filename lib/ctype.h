@@ -5,9 +5,9 @@
 char isdigit(char c) { return (char)(c - '0') < 10; }
 char isupper(char c) { return (char)(c - 'A') < 26; }
 char islower(char c) { return (char)(c - 'a') < 26; }
-char isalpha(char c) { return isupper(c) || islower(c); }
-char isalnum(char c) { return isdigit(c) || isalpha(c); }
-char isxdigit(char c) { return isdigit(c) || (char)((c | 0x20) - 'a') < 6; }
+char isalpha(char c) { return (char)((c | 0x20) - 'a') < 26; }
+char isalnum(char c) { return (char)(c - '0') < 10 || (char)((c | 0x20) - 'a') < 26; }
+char isxdigit(char c) { return (char)(c - '0') < 10 || (char)((c | 0x20) - 'a') < 6; }
 char isspace(char c) { return c == ' ' || (char)(c - 9) < 5; }
 char isprint(char c) { return (char)(c - ' ') < 95; }
 char iscntrl(char c) { return c < ' ' || c == 127; }

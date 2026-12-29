@@ -170,17 +170,40 @@ char *strrchr(const char *s, char c) {
     }
 }
 char *strstr(const char *s, const char *word) {
-    size_t n = strlen(word);
-    for (;; s++) {
-        if (!strncmp(s, word, n)) return (char *)s;
-        if (!*s) return NULL;
-    }
-}
-void *memchr(const void *s, char c, size_t n) {
-    const char *p = s;
-    for (; n; n--, p++)
-        if (*p == c) return (void *)p;
+    char first = *word, c;
+    size_t n;
+    if (!first) return (char *)s;
+    word++;
+    n = strlen(word);
+    for (; (c = *s); s++)
+        if (c == first && !strncmp(s + 1, word, n)) return (char *)s;
     return NULL;
+}
+void *memchr(const void *s, char c, size_t n) __naked __clobbers(a, bc, de) {
+    asm {
+        ; HL = s, A = c, DE = n
+        mov  c, a
+        mov  a, d
+        ora  e
+        jz   none
+        mov  b, e       ; E bytes, then D passes of 256
+        mov  a, e
+        ora  a
+        mov  a, c
+        jz   next
+        inr  d
+    next:
+        cmp  m
+        rz
+        inx  h
+        dcr  b
+        jnz  next
+        dcr  d
+        jnz  next
+    none:
+        lxi  h, 0
+        ret
+    }
 }
 char *strncat(char *to, const char *from, size_t n) {
     char *p = to;

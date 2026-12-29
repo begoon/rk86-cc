@@ -30,6 +30,20 @@ describe("strings", () => {
         expect(run('printf("%s %d %s %d %s %s %d", strrchr("a/b/c", 47), strrchr("abc", 120) == 0, strstr("hello world", "o w"), strstr("abc", "abd") == 0, strstr("abc", ""), (char *)memchr("abcdef", 100, 6), memchr("abcdef", 100, 3) == 0);')).toBe(
             "/c 1 o world 1 abc def 1",
         ));
+    // what the host does, for every place up to 600 bytes and around a size of 256
+    test("memchr at every length", () =>
+        expect(run('memset(b, 120, 600); for (i = 0; i < 600; i++) { b[i] = 33; if (memchr(b, 33, 600) != b + i || memchr(b, 33, i + 1) != b + i || memchr(b, 33, i)) bad++; b[i] = 120; } if (memchr(b, 33, 0) || memchr(b, 33, 256) || memchr(b, 33, 600)) bad++; b[5] = b[9] = 255; if (memchr(b, 255, 600) != b + 5 || memchr(b + 6, 255, 4) != b + 9) bad++; printf("%u", bad);', "char b[600]; unsigned i, bad;")).toBe("0"));
+    test("strstr", () => {
+        const at = (s: string, word: string) => `{ const char *s = "${s}", *r = strstr(s, "${word}"); printf("%d ", r ? (int)(r - s) : -1); }`;
+        const cases = [["aaab", "aab"], ["ababac", "abac"], ["", ""], ["", "a"], ["abc", ""], ["abc", "c"], ["abc", "cd"], ["xyzzy", "zy"], ["mississippi", "issip"], ["aaa", "aaaa"], ["a", "a"]];
+        expect(run(cases.map(([s, w]) => at(s, w)).join(" "))).toBe(cases.map(([s, w]) => s.indexOf(w) + " ").join(""));
+    });
+    test("the character tests", () => {
+        const kinds: Record<string, RegExp> = { isalpha: /[A-Za-z]/, isalnum: /[A-Za-z0-9]/, isxdigit: /[A-Fa-f0-9]/, isdigit: /\d/, isupper: /[A-Z]/, islower: /[a-z]/ };
+        const all = Array.from({ length: 256 }, (_, k) => String.fromCharCode(k));
+        for (const [name, kind] of Object.entries(kinds))
+            expect([name, output(`#include <ctype.h>\nint main() { char k = 0; do putchar(${name}(k) ? 49 : 48); while (++k); return 0; }`)]).toEqual([name, all.map((x) => (kind.test(x) ? 1 : 0)).join("")]);
+    });
 });
 
 describe("numbers and sorting", () => {
